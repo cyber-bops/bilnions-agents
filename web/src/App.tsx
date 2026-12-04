@@ -3,6 +3,10 @@ import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
+import { Usage } from './Usage'
+import { DEPARTMENTS } from './config'
+import { Icon } from './icons'
+import { ATTENTION } from './runs'
 
 function Logo() {
   return (
@@ -12,25 +16,20 @@ function Logo() {
   )
 }
 
-const HomeIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" /></svg>
-)
-const PlusIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>
-)
-
-// The screen is kept in the address (#/agent/scout), so a refresh or a shared
-// link opens the same agent.
-type Screen = { page: 'home' } | { page: 'another' } | { page: 'agent'; kind: Kind } | { page: 'moods' }
+// The screen is kept in the address (#/agent/scout, #/usage), so a refresh
+// or a shared link opens the same place.
+type Screen = { page: 'home' } | { page: 'usage' } | { page: 'agent'; kind: Kind } | { page: 'moods' }
 
 function read(): Screen {
   const m = location.hash.match(/^#\/agent\/(\w+)/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
   if (a) return { page: 'agent', kind: a.kind }
-  if (location.hash === '#/another') return { page: 'another' }
+  if (location.hash === '#/usage') return { page: 'usage' }
   if (import.meta.env.DEV && location.hash === '#/moods') return { page: 'moods' }
   return { page: 'home' }
 }
+
+const slug = (k: Kind) => BILNIONS.find((b) => b.kind === k)!.name.toLowerCase()
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>(read)
@@ -47,16 +46,32 @@ export default function App() {
       <header className="top">
         <div className="brand"><Logo /></div>
         <nav className="crew" aria-label="Bilnions">
-          <Crew open={open} onOpen={(k) => go(`#/agent/${BILNIONS.find((b) => b.kind === k)!.name.toLowerCase()}`)} />
+          <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>
         <AccountMenu />
       </header>
       <aside className="side">
-        <button className={`item${screen.page === 'home' ? ' on' : ''}`} onClick={() => go('#/')}><HomeIcon />Home</button>
-        <button className={`item${screen.page === 'another' ? ' on' : ''}`} onClick={() => go('#/another')}><PlusIcon />Another</button>
+        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat</button>
+        <button className={`item${screen.page === 'home' ? ' on' : ''}`} onClick={() => go('#/')}><Icon name="home" />Home</button>
+        <button className={`item${screen.page === 'usage' ? ' on' : ''}`} onClick={() => go('#/usage')}><Icon name="usage" />Usage</button>
+        {DEPARTMENTS.map((d) => (
+          <div key={d.name} className="group">
+            <p className="group-name">{d.name}</p>
+            {d.kinds.map((k) => {
+              const a = BILNIONS.find((b) => b.kind === k)!
+              return (
+                <button key={k} className={`item agent-item${open === k ? ' on' : ''}`} onClick={() => go(`#/agent/${slug(k)}`)}>
+                  <Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} />{a.name}
+                  {ATTENTION[k].count > 0 && <span className="side-badge" aria-label={`${ATTENTION[k].count} waiting for you`}>{ATTENTION[k].count}</span>}
+                </button>
+              )
+            })}
+          </div>
+        ))}
       </aside>
       <main className="main">
         {screen.page === 'agent' && <AgentScreen kind={screen.kind} />}
+        {screen.page === 'usage' && <Usage />}
         {import.meta.env.DEV && screen.page === 'moods' && (
           <div className="moods">
             {BILNIONS.map((b) => (

@@ -1,15 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
-import { SETUP, type Artifact, type Step } from './runs'
-
-const STEP_ICON: Record<Step['icon'], JSX.Element> = {
-  search: <><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></>,
-  mail: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="m4 7 8 6 8-6" /></>,
-  chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
-  file: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></>,
-  check: <><circle cx="12" cy="12" r="8.5" /><path d="m8.5 12 2.5 2.5 4.5-5" /></>,
-  clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
-}
+import { SETUP, ATTENTION, type Artifact } from './runs'
+import { CONFIG, MODELS, type Config, type Connector } from './config'
+import { Icon } from './icons'
 
 function Bars({ a }: { a: Extract<Artifact, { type: 'bars' }> }) {
   const max = Math.max(...a.bars.map((b) => b.value))
@@ -26,10 +19,107 @@ function Bars({ a }: { a: Extract<Artifact, { type: 'bars' }> }) {
   )
 }
 
+export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
+  return <span className="cdot" style={{ width: size, height: size, color: c.tint }} title={c.name}><Icon name={c.glyph} /></span>
+}
+
+// A section of the right panel that folds open and shut, as in Gumloop.
+function Fold({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(true)
+  return (
+    <section className="fold">
+      <button className="fold-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {title}{count !== undefined && <span className="n">{count}</span>}<Icon name="caret" className={`caret${open ? '' : ' shut'}`} />
+      </button>
+      {open && <div className="fold-body">{children}</div>}
+    </section>
+  )
+}
+
+function ModelPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const click = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    document.addEventListener('mousedown', click)
+    return () => document.removeEventListener('mousedown', click)
+  }, [open])
+  const m = MODELS.find((x) => x.id === value) ?? MODELS[0]
+  return (
+    <div className="picker" ref={box}>
+      <button className="pick" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}>
+        <span className="spark" aria-hidden="true" /><span><b>{m.label}</b> <span className="mute">({m.name})</span></span><Icon name="chevron" className="ic end" />
+      </button>
+      {open && (
+        <ul className="pick-list" role="listbox" aria-label="Model">
+          {MODELS.map((x) => (
+            <li key={x.id} role="option" aria-selected={x.id === value} tabIndex={0}
+              onClick={() => { onChange(x.id); setOpen(false) }} onKeyDown={(e) => { if (e.key === 'Enter') { onChange(x.id); setOpen(false) } }}>
+              <b>{x.label}</b><span className="mute">{x.name} · Groq</span>{x.id === value && <Icon name="check" className="ic tick" />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function Panel({ cfg, set }: { cfg: Config; set: (c: Partial<Config>) => void }) {
+  const [tab, setTab] = useState<'agent' | 'settings'>('agent')
+  return (
+    <aside className="panel">
+      <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'agent'} className={tab === 'agent' ? 'on' : ''} onClick={() => setTab('agent')}>Agent</button>
+        <button role="tab" aria-selected={tab === 'settings'} className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}>Settings</button>
+      </div>
+      {tab === 'agent' ? (
+        <>
+          <Fold title="Model">
+            <ModelPicker value={cfg.model} onChange={(model) => set({ model })} />
+            <textarea className="instr" placeholder="Add instructions for the agent…" value={cfg.instructions} onChange={(e) => set({ instructions: e.target.value })} rows={3} />
+          </Fold>
+          <Fold title="Connectors" count={cfg.connectors.length}>
+            <ul className="rows">
+              {cfg.connectors.map((c) => (
+                <li key={c.name}><Dot c={c} size={28} /><span>{c.name}</span><Icon name="check" className="ic ok" /></li>
+              ))}
+              <li className="more"><span className="cdot add" style={{ width: 28, height: 28 }}><Icon name="plus" /></span><span>Add a connector</span><Icon name="chevron" className="ic" /></li>
+            </ul>
+          </Fold>
+          <Fold title="Skills" count={cfg.skills.length}>
+            <ul className="rows skills">
+              {cfg.skills.map((s) => <li key={s.name}><Icon name={s.icon} className="ic sk" /><span>{s.name}</span></li>)}
+            </ul>
+          </Fold>
+        </>
+      ) : (
+        <div className="settings">
+          <label className="row">
+            <span><b>Ask me before sending</b><small>Every email and post waits for your approval.</small></span>
+            <input type="checkbox" className="switch" checked={cfg.approvals} onChange={(e) => set({ approvals: e.target.checked })} />
+          </label>
+          <label className="field"><b>Runs</b>
+            <select value={cfg.schedule} onChange={(e) => set({ schedule: e.target.value })}>
+              {['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask'].map((o) => <option key={o}>{o}</option>)}
+            </select>
+          </label>
+          <label className="field"><b>Daily limit</b>
+            <span className="num"><input type="number" min={0} max={500} value={cfg.dailyLimit} onChange={(e) => set({ dailyLimit: Number(e.target.value) })} /> actions a day</span>
+          </label>
+          <p className="note">Settings are kept on this page until the agent backend is live.</p>
+        </div>
+      )}
+    </aside>
+  )
+}
+
 export function AgentScreen({ kind }: { kind: Kind }) {
   const a = BILNIONS.find((b) => b.kind === kind)!
-  const s = SETUP[kind]
-  const r = s.run
+  const r = SETUP[kind].run
+  const [cfg, setCfg] = useState<Config>(CONFIG[kind])
+  useEffect(() => setCfg(CONFIG[kind]), [kind])
+  const set = (c: Partial<Config>) => setCfg((p) => { const n = { ...p, ...c }; CONFIG[kind] = n; return n })
   const [mood, setMood] = useState<Mood>('happy')
   useEffect(() => {
     const moods: Mood[] = ['calm', 'calm', 'curious', 'happy', 'calm']
@@ -37,57 +127,62 @@ export function AgentScreen({ kind }: { kind: Kind }) {
     const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
     return () => window.clearInterval(t)
   }, [kind])
+  const model = MODELS.find((m) => m.id === cfg.model) ?? MODELS[0]
 
   return (
-    <section className="agent" key={kind}>
-      <header className="agent-head">
-        <div className="agent-title">
-          <Bilnion agent={a} size={44} mood={mood} />
+    <div className="workspace" key={kind}>
+      <section className="chat">
+        <div className="hero">
+          <Bilnion agent={a} size={72} mood={mood} />
           <h1>{a.name}</h1>
-          <span className="role">{a.role}</span>
-        </div>
-        <p className="about">{a.about}</p>
-        <div className="chips">
-          <span className="chip"><span className="spark" aria-hidden="true" />{s.model}<span className="via">Groq</span></span>
-          <span className="chip">{s.connectors.join(' · ')}</span>
-        </div>
-      </header>
-
-      <div className="run">
-        <p className="example">Example run · the agent isn’t connected yet</p>
-        <div className="you"><span className="me">Y</span><b>You</b></div>
-        <p className="ask">{r.ask}</p>
-
-        <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b></div>
-        <ol className="steps">
-          {r.steps.map((st, i) => (
-            <li key={i} className={st.state ?? 'done'} style={{ animationDelay: `${150 + i * 220}ms` }}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">{STEP_ICON[st.icon]}</svg>{st.text}
-              {st.state === 'waiting' && <em>Waiting for you</em>}
-            </li>
-          ))}
-        </ol>
-
-        <div className="answer" style={{ animationDelay: `${300 + r.steps.length * 220}ms` }}>
-          <p className="lead">{r.lead}</p>
-          {r.points.map((p) => <p key={p.label}><b>{p.label}:</b> {p.text}</p>)}
+          <p className="about">{a.about}</p>
+          <div className="dots">
+            {cfg.connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}
+            {cfg.connectors.length > 5 && <span className="cdot more" style={{ width: 34, height: 34 }}>+{cfg.connectors.length - 5}</span>}
+          </div>
         </div>
 
-        <figure className="artifact" style={{ animationDelay: `${450 + r.steps.length * 220}ms` }}>
-          <figcaption>{r.artifact.title}</figcaption>
-          {r.artifact.type === 'bars' ? <Bars a={r.artifact} /> : (
-            <table>
-              <thead><tr>{r.artifact.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-              <tbody>{r.artifact.rows.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>
-            </table>
-          )}
-        </figure>
-      </div>
+        {ATTENTION[kind].count > 0 && (
+          <div className="attention" role="status">
+            <span className="pulse" aria-hidden="true" />
+            <div><b>Needs your attention</b>{ATTENTION[kind].items.map((t) => <span key={t}>{t}</span>)}</div>
+            <button className="review">Review</button>
+          </div>
+        )}
 
-      <form className="composer" onSubmit={(e) => e.preventDefault()}>
-        <input disabled placeholder={`Ask ${a.name} to do something… (available once the agent is connected)`} aria-label={`Message ${a.name}`} />
-        <button disabled aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg></button>
-      </form>
-    </section>
+        <div className="run">
+          <p className="example">Example run · the agent isn’t connected yet</p>
+          <div className="you"><span className="me">Y</span><b>You</b></div>
+          <p className="ask">{r.ask}</p>
+          <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{model.label} · {model.name}</span></div>
+          <ol className="steps">
+            {r.steps.map((st, i) => (
+              <li key={i} className={st.state ?? 'done'} style={{ animationDelay: `${150 + i * 220}ms` }}>
+                <Icon name={st.icon} />{st.text}{st.state === 'waiting' && <em>Waiting for you</em>}
+              </li>
+            ))}
+          </ol>
+          <div className="answer" style={{ animationDelay: `${300 + r.steps.length * 220}ms` }}>
+            <p className="lead">{r.lead}</p>
+            {r.points.map((p) => <p key={p.label}><b>{p.label}:</b> {p.text}</p>)}
+          </div>
+          <figure className="artifact" style={{ animationDelay: `${450 + r.steps.length * 220}ms` }}>
+            <figcaption>{r.artifact.title}</figcaption>
+            {r.artifact.type === 'bars' ? <Bars a={r.artifact} /> : (
+              <table>
+                <thead><tr>{r.artifact.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                <tbody>{r.artifact.rows.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>
+              </table>
+            )}
+          </figure>
+        </div>
+
+        <form className="composer" onSubmit={(e) => e.preventDefault()}>
+          <input disabled placeholder={`Ask ${a.name} to do something… (available once the agent is connected)`} aria-label={`Message ${a.name}`} />
+          <button disabled aria-label="Send"><Icon name="up" /></button>
+        </form>
+      </section>
+      <Panel cfg={cfg} set={set} />
+    </div>
   )
 }

@@ -89,3 +89,13 @@ export const SETUP: Record<Kind, Setup> = {
     },
   },
 }
+
+// What is waiting on the person, per agent: shown as a badge in the header and
+// the sidebar, and as a bar on the agent's screen. Example data until the
+// backend reports real approvals.
+export const ATTENTION: Record<Kind, { count: number; items: string[] }> = {
+  dome: { count: 18, items: ['18 emails are waiting for your approval'] },
+  bean: { count: 0, items: [] },
+  block: { count: 0, items: [] },
+  capsule: { count: 3, items: ['3 posts are waiting for your approval'] },
+}

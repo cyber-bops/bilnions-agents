@@ -52,8 +52,8 @@ function Eye({ mood, cx, cy, side, shut }: { mood: Mood; cx: number; cy: number;
   }
 }
 
-export function Bilnion({ agent, size = 40, mood = 'calm', look, walking = false, active = false, delay = 0, onOpen, onHover }: {
-  agent: Agent; size?: number; mood?: Mood; look?: { x: number; y: number }; walking?: boolean; active?: boolean; delay?: number
+export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false, delay = 0, onOpen, onHover }: {
+  agent: Agent; size?: number; mood?: Mood; look?: { x: number; y: number }; active?: boolean; delay?: number
   onOpen?: () => void; onHover?: (on: boolean) => void
 }) {
   const ref = useRef<HTMLElement>(null)
@@ -125,7 +125,7 @@ export function Bilnion({ agent, size = 40, mood = 'calm', look, walking = false
       {mood === 'curious' && <span className="bang" aria-hidden="true">?</span>}
     </span>
   )
-  const cls = `bilnion ${agent.kind} mood-${mood}${walking ? ' walking' : ''}${active ? ' active' : ''}`
+  const cls = `bilnion ${agent.kind} mood-${mood}${active ? ' active' : ''}`
   const style = { width: size, height: size, animationDelay: `${delay}ms` }
   if (!onOpen) return <span ref={ref as React.RefObject<HTMLSpanElement>} className={cls} style={style} role="img" aria-label={`${agent.name}, feeling ${mood}`}>{art}</span>
   return (
