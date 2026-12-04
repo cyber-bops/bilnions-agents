@@ -90,8 +90,8 @@ export function makeApi(w: Wiring) {
     const attention = await d.sql<{ kind: string; n: string; failed: string; failed_run: string | null }>(
       `select a.kind,
         (select count(*) from approvals p where p.workspace_id = a.workspace_id and p.kind = a.kind and p.status = 'pending') n,
-        (select count(*) from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2) failed,
-        (select r.id from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2 order by r.id desc limit 1) failed_run
+        (select count(*) from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2 and not exists (select 1 from runs n where n.thread_id = r.thread_id and n.id > r.id) and not exists (select 1 from steps s where s.run_id = r.id and s.state = 'dismissed')) failed,
+        (select r.id from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2 and not exists (select 1 from runs n where n.thread_id = r.thread_id and n.id > r.id) and not exists (select 1 from steps s where s.run_id = r.id and s.state = 'dismissed') order by r.id desc limit 1) failed_run
        from agents a where a.workspace_id = $1`, [w, since(1)])
     const recent = await d.sql(`select id, kind, trigger, ask, status, started_at, finished_at from runs where workspace_id = $1 order by started_at desc limit 6`, [w])
     const goals = await activeGoals(d, w)
@@ -177,6 +177,17 @@ export function makeApi(w: Wiring) {
       await chain
       await s.writeSSE({ event: 'done', data: JSON.stringify(await after(status)) })
     })
+  })
+
+  // A failed run stays on the agent's badge until it is tried again, answered
+  // in the same conversation, or dismissed here (kept as a step, so the run
+  // itself is unchanged).
+  app.post('/runs/:id/dismiss', async (c) => {
+    const d = c.get('d'), id = Number(c.req.param('id'))
+    const [r] = await d.sql(`select 1 from runs where workspace_id = $1 and id = $2 and status = 'failed'`, [ws(c), id])
+    if (!r) return c.json({ error: 'Only a failed run can be dismissed.' }, 400)
+    await d.sql(`insert into steps (run_id, icon, text, state) select $1, 'check', 'Dismissed', 'dismissed' where not exists (select 1 from steps where run_id = $1 and state = 'dismissed')`, [id])
+    return c.json({ ok: true })
   })
 
   app.post('/runs/:id/stop', async (c) => {

@@ -5,7 +5,7 @@ import { Icon } from './icons'
 import { Dot } from './AgentScreen'
 import { ApprovalItem } from './Approval'
 import { toast } from './ui'
-import { api, useApi, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory, type Goal } from './api'
+import { api, useApi, dismissRun, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory, type Goal } from './api'
 
 // Every page but an agent's workspace, each reading the API. Nothing here is
 // made up: until something happens, a page says so.
@@ -90,6 +90,7 @@ export function Home() {
                   <Bilnion agent={b} size={26} mood="sad" look={{ x: 0, y: 0 }} />
                   <div className="grow"><b>{home!.attention[b.kind].failed === 1 ? 'A run failed' : `${home!.attention[b.kind].failed} runs failed`}</b><span className="mute">{b.name} · today</span></div>
                   <a className="btn" href={`#/agent/${slug(b.kind)}${home!.attention[b.kind].failedRun ? `/${home!.attention[b.kind].failedRun}` : ''}`}>See why</a>
+                  {home!.attention[b.kind].failedRun && <button className="btn ghost" onClick={() => dismissRun(home!.attention[b.kind].failedRun!).then(() => toast('Dismissed'), (e) => toast(e.message, 'err'))}>Dismiss</button>}
                 </li>
               ))}
               {drafts.data.slice(0, 5).map((a) => <ApprovalItem key={a.id} a={a} onDone={() => drafts.reload()} />)}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, driveRun, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
+import { api, useApi, dismissRun, driveRun, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
 import { ApprovalItem } from './Approval'
 import { Md, plain } from './Md'
 import { toast } from './ui'
@@ -205,7 +205,7 @@ function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: numb
   const [open, setOpen] = useState(false)
   const plan = r.plan
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
-  const steps = r.steps.filter((st) => !st.text.startsWith('Plan step '))
+  const steps = r.steps.filter((st) => !st.text.startsWith('Plan step ') && st.state !== 'dismissed')
   const waiting = steps.filter((st) => st.state === 'waiting')
   const planCard = plan && (
     <div className="plan-card">
@@ -256,7 +256,10 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
       {(r.status === 'failed' || r.status === 'stopped') && (
         <div className="failed-box" role="alert">
           <p className={r.status === 'failed' ? 'err' : 'mute'}>{r.status === 'stopped' ? 'You stopped this run.' : `This run stopped: ${r.error}`}</p>
-          {onRetry && <button className="btn primary" onClick={onRetry}><Icon name="redo" />Try again</button>}
+          <div className="row-actions">
+            {onRetry && <button className="btn primary" onClick={onRetry}><Icon name="redo" />Try again</button>}
+            {r.status === 'failed' && !r.steps.some((x) => x.state === 'dismissed') && <button className="btn ghost" onClick={() => dismissRun(r.id).then(() => { toast('Dismissed'); onChange() }, (e) => toast(e.message, 'err'))}>Dismiss</button>}
+          </div>
         </div>
       )}
       {answer && <div className="answer"><Md text={answer} caret={live} /></div>}
@@ -424,7 +427,11 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
               {(home?.attention[kind]?.failed ?? 0) > 0 && <span>{home!.attention[kind].failed} {home!.attention[kind].failed === 1 ? 'run' : 'runs'} failed today</span>}
             </div>
             {/* drafts wait in the Inbox; a failed run opens itself */}
-            <a className="review" href={(home?.attention[kind]?.approvals ?? 0) > 0 ? '#/inbox' : `#/agent/${slug}/${home?.attention[kind]?.failedRun ?? ''}`}>Review<Icon name="chevron" /></a>
+            {(home?.attention[kind]?.approvals ?? 0) === 0 && home?.attention[kind]?.failedRun && (
+              <button className="btn ghost" onClick={() => dismissRun(home!.attention[kind].failedRun!).then(() => toast('Dismissed'), (e) => toast(e.message, 'err'))}>Dismiss</button>
+            )}
+            <a className="review" href={(home?.attention[kind]?.approvals ?? 0) > 0 ? '#/inbox' : `#/agent/${slug}/${home?.attention[kind]?.failedRun ?? ''}`}
+              onClick={() => { if ((home?.attention[kind]?.approvals ?? 0) === 0) setTimeout(() => end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }), 300) }}>Review<Icon name="chevron" /></a>
           </div>
         )}
 

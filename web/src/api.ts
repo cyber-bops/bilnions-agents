@@ -69,6 +69,8 @@ export function useHome() {
   }, [])
   return h
 }
+// clears a failed run from the badges: it stays in the history
+export async function dismissRun(id: number) { await api(`/runs/${id}/dismiss`, { body: {} }); await refreshHome() }
 export const needs = (h: Home | null, k: Kind) => (h?.attention[k]?.approvals ?? 0) + (h?.attention[k]?.failed ?? 0)
 
 // --- runs carry on in the background ---------------------------------------

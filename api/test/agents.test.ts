@@ -968,7 +968,25 @@ describe('emails to the team, and follow-ons', () => {
     await execute(d, 'zome', first)
     await execute(d, 'zome', await startRun(d, 'zome', 'block', 'Write that up for the team', 'ask', first))
     const plan = net.calls.filter((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]')).at(-1)
-    expect(plan.body.messages[1].content).toContain('Kora is ₦300 short.')
+    expect(plan!.body.messages[1].content).toContain('Kora is ₦300 short.')
+  })
+})
+
+describe('clearing a failed run from the badge', () => {
+  it('clears when dismissed, or when the conversation carries on', async () => {
+    const net = fakeNet({ model: [] }) // the script is empty, so runs fail
+    const d = makeDeps(net), c = await signIn(d, net)
+    const a = await startRun(d, 'zome', 'block', 'one', 'ask'); await execute(d, 'zome', a)
+    const b = await startRun(d, 'zome', 'bean', 'two', 'ask'); await execute(d, 'zome', b)
+    let home = (await c.req('GET', '/api/home')).body
+    expect(home.attention.block.failed).toBe(1)
+    expect(home.attention.bean.failed).toBe(1)
+    expect((await c.req('POST', `/api/runs/${a}/dismiss`)).status).toBe(200)
+    await startRun(d, 'zome', 'bean', 'two, again', 'ask', b) // tried again in the same conversation
+    home = (await c.req('GET', '/api/home')).body
+    expect(home.attention.block.failed).toBe(0)
+    expect(home.attention.bean.failed).toBe(0)
+    expect((await c.req('POST', `/api/runs/${b}/dismiss`)).status).toBe(200)
   })
 })
 
