@@ -94,6 +94,12 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
     }
     const rep = await chat(d, a.model, msgs, tools.map((t) => t.spec))
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
+    // the chosen model is gone from Groq: keep the one that worked, and say so
+    if (rep.switchedFrom) {
+      await d.sql(`update agents set model = $3 where workspace_id = $1 and kind = $2`, [ws, a.kind, rep.model])
+      await d.sql(`update runs set model = $2 where id = $1`, [runId, rep.model])
+      await step('info', `${rep.switchedFrom} is no longer available on Groq, so ${a.name} now uses ${rep.model}`)
+    }
     const calls = rep.message.tool_calls ?? []
     msgs.push({ role: 'assistant', content: rep.message.content ?? null, tool_calls: calls.length ? calls : undefined })
 

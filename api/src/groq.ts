@@ -8,16 +8,49 @@ export type Msg =
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } }
 export type ToolSpec = { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }
 
-export type Reply = { message: { content: string | null; tool_calls?: ToolCall[] }; usage: { prompt_tokens: number; completion_tokens: number } }
+export type Reply = { message: { content: string | null; tool_calls?: ToolCall[] }; usage: { prompt_tokens: number; completion_tokens: number }; model: string; switchedFrom?: string }
 
-export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]): Promise<Reply> {
-  if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
+// Best first. Groq retires models, so the list on the account decides: these
+// are only the order of preference among what is there.
+export const PREFERRED = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.1-8b-instant']
+// models that are not for chat
+const NOT_CHAT = /whisper|tts|guard|embed|distil|playai|orpheus|compound|prompt-guard/i
+
+export async function listModels(d: Deps): Promise<string[]> {
+  if (!d.env.GROQ_API_KEY) return []
+  const r = await d.fetch('https://api.groq.com/openai/v1/models', { headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}` } })
+  if (!r.ok) return []
+  const body = (await r.json().catch(() => ({}))) as { data?: { id: string; active?: boolean }[] }
+  return (body.data ?? []).filter((m) => m.active !== false && !NOT_CHAT.test(m.id)).map((m) => m.id)
+}
+
+export function bestOf(available: string[]): string | null {
+  return PREFERRED.find((m) => available.includes(m)) ?? available[0] ?? null
+}
+
+async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]) {
   const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
     body: JSON.stringify({ model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 }),
   })
-  const body = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string } }
+  const body = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+  return { r, body }
+}
+
+export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]): Promise<Reply> {
+  if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
+  let { r, body } = await once(d, model, messages, tools)
+  let used = model, switchedFrom: string | undefined
+  // the model was retired or is not on this account: use the best one that is
+  const gone = r.status === 404 || body.error?.code === 'model_not_found' || body.error?.code === 'model_decommissioned' || /decommissioned|does not exist/i.test(body.error?.message ?? '')
+  if (!r.ok && gone) {
+    const next = bestOf((await listModels(d)).filter((m) => m !== model))
+    if (next) {
+      ;({ r, body } = await once(d, next, messages, tools))
+      used = next; switchedFrom = model
+    }
+  }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
-  return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 } }
+  return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom }
 }

@@ -22,29 +22,40 @@ function Fold({ title, count, children }: { title: string; count?: number; child
   )
 }
 
+// Names for the models we know; anything else Groq offers shows by its id.
+const known = (id: string) => MODELS.find((m) => m.id === id) as { id: string; label: string; name: string } | undefined
+const pretty = (id: string) => known(id) ?? { id, label: id.split('/').pop()!.replace(/-/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()), name: id }
+
 function ModelPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const avail = useApi<{ models: string[] }>('/models').data?.models
   useEffect(() => {
     if (!open) return
     const click = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
     document.addEventListener('mousedown', click)
     return () => document.removeEventListener('mousedown', click)
   }, [open])
-  const m = MODELS.find((x) => x.id === value) ?? MODELS[0]
+  // what this Groq account has, the ones we know first
+  const ids = avail?.length ? [...MODELS.map((m) => m.id).filter((id) => avail.includes(id)), ...avail.filter((id) => !known(id))] : MODELS.map((m) => m.id)
+  const m = pretty(value)
+  const gone = !!avail?.length && !avail.includes(value)
   return (
     <div className="picker" ref={box}>
       <button className="pick" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open}>
-        <span className="spark" aria-hidden="true" /><span><b>{m.label}</b> <span className="mute">({m.name})</span></span><Icon name="chevron" className="ic end" />
+        <span className="spark" aria-hidden="true" /><span><b>{m.label}</b> <span className="mute">({gone ? 'no longer on Groq' : m.name})</span></span><Icon name="chevron" className="ic end" />
       </button>
       {open && (
         <ul className="pick-list" role="listbox" aria-label="Model">
-          {MODELS.map((x) => (
-            <li key={x.id} role="option" aria-selected={x.id === value} tabIndex={0}
-              onClick={() => { onChange(x.id); setOpen(false) }} onKeyDown={(e) => { if (e.key === 'Enter') { onChange(x.id); setOpen(false) } }}>
-              <b>{x.label}</b><span className="mute">{x.name} · Groq</span>{x.id === value && <Icon name="check" className="ic tick" />}
-            </li>
-          ))}
+          {ids.map((id) => {
+            const x = pretty(id)
+            return (
+              <li key={id} role="option" aria-selected={id === value} tabIndex={0}
+                onClick={() => { onChange(id); setOpen(false) }} onKeyDown={(e) => { if (e.key === 'Enter') { onChange(id); setOpen(false) } }}>
+                <b>{x.label}</b><span className="mute">{x.name} · Groq</span>{id === value && <Icon name="check" className="ic tick" />}
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>
@@ -140,7 +151,7 @@ const STARTERS: Record<Kind, string[]> = {
   capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
 }
 
-function RunView({ r, a, modelOf, live, onChange }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => (typeof MODELS)[number]; live: boolean; onChange: () => void }) {
+function RunView({ r, a, modelOf, live, onChange }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void }) {
   const pending = r.approvals.filter((x) => x.status === 'pending').length
   return (
     <div className="run">
@@ -239,7 +250,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
     return () => window.clearInterval(t)
   }, [kind, live])
-  const modelOf = (id?: string) => MODELS.find((m) => m.id === id) ?? MODELS[0]
+  const modelOf = (id?: string) => pretty(id ?? MODELS[0].id)
   const fresh = !current
 
   return (

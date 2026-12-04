@@ -7,6 +7,7 @@ import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
 import { EMAIL_RE } from './util'
+import { listModels } from './groq'
 import { verifySvix, handleResendEvent } from './resend-inbound'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
@@ -96,6 +97,9 @@ export function makeApi(w: Wiring) {
     })
   })
 
+  // the chat models this Groq account can use today
+  app.get('/models', async (c) => c.json({ models: await listModels(c.get('d')) }))
+
   // agents
   app.get('/agents', async (c) => {
     const rows = await c.get('d').sql(`select kind, name, role, about, model, instructions, standing_task, schedule, daily_limit, approvals, enabled, last_scheduled_at from agents where workspace_id = $1 order by array_position(array['dome','bean','block','capsule'], kind)`, [ws(c)])
@@ -105,7 +109,11 @@ export function makeApi(w: Wiring) {
     const b = await c.req.json().catch(() => ({}))
     const set: string[] = [], vals: unknown[] = [ws(c), c.req.param('kind')]
     const put = (col: string, v: unknown) => { vals.push(v); set.push(`${col} = $${vals.length}`) }
-    if (b.model !== undefined) { if (!MODELS.includes(b.model)) return c.json({ error: 'Pick one of the listed models.' }, 400); put('model', b.model) }
+    if (b.model !== undefined) {
+      const ok = MODELS.includes(b.model) || (await listModels(c.get('d'))).includes(b.model)
+      if (!ok) return c.json({ error: 'That model is not available on your Groq account.' }, 400)
+      put('model', b.model)
+    }
     if (b.instructions !== undefined) put('instructions', String(b.instructions).slice(0, 4000))
     if (b.standing_task !== undefined) put('standing_task', String(b.standing_task).slice(0, 2000))
     if (b.schedule !== undefined) {

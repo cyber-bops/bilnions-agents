@@ -618,3 +618,23 @@ describe('reading replies', () => {
     expect((await sql<any>(`select body from messages where direction = 'in'`))[0].body).toContain('Resend answered 401: This API key is restricted')
   })
 })
+
+describe('models Groq has retired', () => {
+  it('switches to the best model the account has, keeps it, and says so', async () => {
+    const net = fakeNet({ retired: ['llama-3.3-70b-versatile'], available: ['llama-3.1-8b-instant', 'openai/gpt-oss-120b', 'whisper-large-v3'], model: [{ content: 'Three posts drafted.' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'capsule', 'posts', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    const chats = net.calls.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.body.model)
+    expect(chats).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'])
+    expect((await sql<any>(`select model from agents where kind = 'capsule'`))[0].model).toBe('openai/gpt-oss-120b')
+    const steps = await sql<any>('select text from steps where run_id = $1', [id])
+    expect(steps[0].text).toContain('no longer available on Groq')
+  })
+
+  it('lists only chat models, and accepts any of them in settings', async () => {
+    const net = fakeNet({ available: ['moonshotai/kimi-k2-instruct', 'whisper-large-v3', 'llama-guard-4-12b'] }), d = makeDeps(net), c = await signIn(d, net)
+    expect((await c.req('GET', '/api/models')).body.models).toEqual(['moonshotai/kimi-k2-instruct'])
+    expect((await c.req('PATCH', '/api/agents/dome', { model: 'moonshotai/kimi-k2-instruct' })).status).toBe(200)
+  })
+})

@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] } } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[] } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -36,6 +36,8 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     try { body = init.body ? JSON.parse(init.body) : null } catch { body = init.body }
     calls.push({ url, body, headers: init.headers ?? {} })
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
+    if (url.includes('api.groq.com/openai/v1/models')) return json({ data: (opts.available ?? ['openai/gpt-oss-120b', 'llama-3.1-8b-instant', 'whisper-large-v3']).map((id) => ({ id, active: true })) })
+    if (url.includes('api.groq.com') && opts.retired?.includes(body?.model)) return json({ error: { message: `The model \`${body.model}\` does not exist or you do not have access to it.`, code: 'model_not_found' } }, 404)
     if (url.includes('api.groq.com')) {
       const t = model.shift()
       if (!t) return json({ error: { message: 'script ran out' } }, 500)
