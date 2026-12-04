@@ -972,6 +972,18 @@ describe('emails to the team, and follow-ons', () => {
   })
 })
 
+describe('map servers that answer with a web page', () => {
+  it('moves on to a mirror, and to Photon for the area', async () => {
+    const net = fakeNet({ overpassDown: 'html', nominatimDown: true, osm: { elements: [{ type: 'node', id: 1, tags: { name: 'Lekki Clinic', amenity: 'clinic' } }] }, model: [{ calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Lekki, Lagos' } }] }, { content: 'Found one.' }] })
+    const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Find clinics', 'ask'))
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool')
+    expect(tool.content).toContain('Lekki Clinic')
+    const q = decodeURIComponent(net.calls.find((x: any) => x.url.includes('private.coffee'))!.body)
+    expect(q).toContain('(6.42,3.43,6.47,3.6)') // the box Photon gave
+  })
+})
+
 describe('clearing a failed run from the badge', () => {
   it('clears when dismissed, or when the conversation carries on', async () => {
     const net = fakeNet({ model: [] }) // the script is empty, so runs fail

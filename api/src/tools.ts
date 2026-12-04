@@ -47,27 +47,53 @@ const KINDS: Record<string, string[]> = {
 }
 type Found = { place_id: string; name: string; address?: string; phone?: string; website?: string; email?: string }
 
+// The area's bounding box (south, north, west, east): Nominatim, else Photon,
+// both free OpenStreetMap services.
+async function areaBox(c: Ctx, area: string): Promise<number[] | string> {
+  try {
+    const r = await c.d.fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q: area, format: 'json', limit: '1', countrycodes: 'ng' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) })
+    if (r.ok) {
+      const [g] = JSON.parse(await r.text()) as { boundingbox?: string[] }[]
+      if (g?.boundingbox) return g.boundingbox.map(Number)
+      return `OpenStreetMap does not know an area called "${area}". Try a district and city, like "Lekki, Lagos".`
+    }
+  } catch { /* fall through to Photon */ }
+  try {
+    const r = await c.d.fetch(`https://photon.komoot.io/api/?${new URLSearchParams({ q: `${area}, Nigeria`, limit: '1' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) })
+    if (r.ok) {
+      const f = (JSON.parse(await r.text()) as { features?: { properties?: { extent?: number[] }; geometry?: { coordinates?: number[] } }[] }).features?.[0]
+      const ext = f?.properties?.extent // [west, north, east, south]
+      if (ext?.length === 4) return [ext[3], ext[1], ext[0], ext[2]]
+      const pt = f?.geometry?.coordinates // a point: a box of about 3 km around it
+      if (pt?.length === 2) return [pt[1] - 0.03, pt[1] + 0.03, pt[0] - 0.03, pt[0] + 0.03]
+    }
+  } catch { /* both down */ }
+  return 'The OpenStreetMap area lookup is not answering right now. Say so plainly and try again later.'
+}
+
 async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | string> {
-  const geo = await c.d.fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q: area, format: 'json', limit: '1', countrycodes: 'ng' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' } })
-  if (!geo.ok) return `OpenStreetMap could not look up the area (${geo.status}).`
-  const [g] = (await geo.json()) as { boundingbox?: string[]; display_name?: string }[]
-  if (!g?.boundingbox) return `OpenStreetMap does not know an area called "${area}". Try a district and city, like "Lekki, Lagos".`
-  const [south, north, west, east] = g.boundingbox.map(Number)
+  const box4 = await areaBox(c, area)
+  if (typeof box4 === 'string') return box4
+  const [south, north, west, east] = box4
   const kinds = (KINDS[what] ?? KINDS.any).join('|')
   const box = `${south},${west},${north},${east}`
   const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 60;`
   // the main Overpass server is often overloaded: try the public mirrors in turn
-  let r: Response | null = null, last = ''
+  // a server can also answer with a web page (busy, blocked) instead of data: that counts as down too
+  type El = { type: string; id: number; tags?: Record<string, string> }
+  let els = null as El[] | null
   for (const host of OVERPASS) {
     try {
-      r = await c.d.fetch(host, { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded' }, body: `data=${encodeURIComponent(q)}` })
-      if (r.ok) break
-      last = String(r.status)
-    } catch (e) { last = (e as Error).message }
-    r = null
+      const r = await c.d.fetch(host, { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: `data=${encodeURIComponent(q)}`, signal: AbortSignal.timeout(30_000) })
+      if (!r.ok) continue
+      const body = JSON.parse(await r.text()) as { elements?: El[]; remark?: string }
+      if (!Array.isArray(body.elements)) continue
+      if (!body.elements.length && body.remark) continue // it gave up (timeout, too busy)
+      els = body.elements
+      break
+    } catch { /* not answering, or not data: try the next one */ }
   }
-  if (!r) return `OpenStreetMap's search servers are all busy right now (${last}). Try again in a few minutes, or use contacts already saved.`
-  const els = ((await r.json()) as { elements?: { type: string; id: number; tags?: Record<string, string> }[] }).elements ?? []
+  if (!els) return 'The OpenStreetMap search servers are not answering properly right now. Say so plainly and try again later, or search the web if you can.'
   const seen = new Set<string>()
   const out: Found[] = []
   for (const e of els) {

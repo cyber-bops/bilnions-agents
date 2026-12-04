@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean; web?: { title: string; url: string; content: string }[] } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[] } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -77,8 +77,10 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       return opts.zome && path in opts.zome ? json(opts.zome[path]) : json({ error: 'no' }, 404)
     }
     if (url.includes('api.tavily.com')) return json({ results: opts.web ?? [] })
+    if (url.includes('nominatim') && opts.nominatimDown) return new Response('<html>blocked</html>', { status: 200 })
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
-    if (url.includes('overpass-api.de') && opts.overpassDown) return json({}, 522)
+    if (url.includes('overpass-api.de') && opts.overpassDown) return opts.overpassDown === 'html' ? new Response('<html>Too busy</html>', { status: 200, headers: { 'content-type': 'text/html' } }) : json({}, 522)
+    if (url.includes('photon.komoot.io')) return json({ features: [{ properties: { extent: [3.43, 6.47, 3.6, 6.42] } }] })
     if (url.includes('/api/interpreter')) return json({ elements: opts.osm?.elements ?? [] })
     if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
     if (opts.sites && url in opts.sites) return new Response(opts.sites[url], { headers: { 'content-type': 'text/html' } })
