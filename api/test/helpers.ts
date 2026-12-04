@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string } } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -42,6 +42,11 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     if (url.endsWith('/chat/completions') && opts.busy && opts.busy.times > 0) {
       opts.busy.times--
       return json({ error: { message: `Rate limit reached for model on tokens per minute (TPM). Please try again in ${opts.busy.wait}. Need more tokens?`, code: 'rate_limit_exceeded' } }, 429)
+    }
+    // a tool call that does not fit its schema, the first few times
+    if (url.endsWith('/chat/completions') && opts.badCall && !String(body?.messages?.[0]?.content ?? '').startsWith('[[')) {
+      opts.badCall--
+      return json({ error: { message: 'tool call validation failed: parameters for tool zome_businesses did not match schema: errors: [`/status`: expected string, but got null]', code: 'tool_use_failed' } }, 400)
     }
     // the planning and review calls answer from opts, apart from the agent's script
     const sys0 = String(body?.messages?.[0]?.content ?? '')

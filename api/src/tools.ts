@@ -19,8 +19,11 @@ export const untrusted = (source: string, text: string) =>
   `<untrusted source="${source}">\n${text.replace(/<\/?untrusted[^>]*>/gi, '')}\n</untrusted>`
 type Tool = { spec: ToolSpec; icon: string; step: (a: any) => string; run: (c: Ctx, a: any) => Promise<string> }
 
-const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolSpec =>
-  ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } })
+// Optional arguments also accept null: models often send null for "not given",
+// and Groq rejects the whole call when the schema does not allow it.
+const nullable = (p: any) => ({ ...p, type: [p.type, 'null'], ...(p.enum && { enum: [...p.enum, null] }) })
+const fn = (name: string, description: string, properties: Record<string, any>, required: string[]): ToolSpec =>
+  ({ type: 'function', function: { name, description, parameters: { type: 'object', properties: Object.fromEntries(Object.entries(properties).map(([k, p]) => [k, required.includes(k) || !p.type ? p : nullable(p)])), required } } })
 const str = (description: string) => ({ type: 'string', description })
 
 // drafts this agent made since midnight in Lagos

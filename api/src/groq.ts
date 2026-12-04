@@ -78,9 +78,16 @@ export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolS
       used = next; switchedFrom = model
     }
   }
+  // the model wrote a tool call that does not fit the tool: tell it what was wrong and let it try again
+  for (let n = 0; n < 2 && r.status === 400 && isBadToolCall(body.error); n++) {
+    const fix: Msg = { role: 'user', content: `Your last tool call was rejected: ${body.error?.message ?? 'it did not match the tool'}. Call the tool again with valid arguments. Leave out any optional argument you do not need instead of sending null.` }
+    ;({ r, body } = await once(d, used, [...messages, fix], tools))
+  }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
   return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom }
 }
+
+const isBadToolCall = (e?: { message?: string; code?: string }) => e?.code === 'tool_use_failed' || /tool call validation failed|failed to call a function/i.test(e?.message ?? '')
 
 // A short structured answer (a plan, a review): JSON back, read leniently.
 export async function think<T>(d: Deps, model: string, system: string, user: string, maxTokens = 900): Promise<{ data: T | null; usage: Reply['usage'] }> {

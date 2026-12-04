@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { fresh, pool, sql, fakeNet, makeDeps, client, signIn, chats } from './helpers'
 import { startRun, execute, advance, compact } from '../src/runner'
+import { TOOLS } from '../src/tools'
 import { receive } from '../src/inbound'
 import { isDue, parseSchedule, runDueAgents, resumeRuns } from '../src/schedule'
 import { runDueBriefings, writeBriefing } from '../src/briefing'
@@ -854,6 +855,23 @@ describe('world-class runs', () => {
     expect(list[0]).toMatchObject({ id: Number(g.id), current: 1, target: 10 })
     expect((await c.req('GET', '/api/home')).body.goals).toHaveLength(1)
     expect((await c.req('DELETE', `/api/goals/${g.id}`)).status).toBe(200)
+  })
+})
+
+describe('a tool call that does not fit', () => {
+  it('tells the model what was wrong and carries on', async () => {
+    const net = fakeNet({ badCall: 1, model: [{ content: 'There are 12 businesses.' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'bean', 'How many businesses?', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    const retry = chats(net).at(-1)!.body.messages.at(-1)
+    expect(retry.content).toContain('Your last tool call was rejected')
+  })
+
+  it('lets optional arguments be null', () => {
+    const p = (TOOLS.bean.find((t) => t.spec.function.name === 'zome_businesses')!.spec.function.parameters as any).properties.status
+    expect(p.type).toEqual(['string', 'null'])
+    expect(p.enum).toContain(null)
   })
 })
 
