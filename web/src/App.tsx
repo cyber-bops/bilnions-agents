@@ -9,10 +9,13 @@ import { Icon } from './icons'
 import { SignIn } from './SignIn'
 import { api, useHome, whenSignedOut } from './api'
 
+// The Bilnions mark: an ink tile with a Bilnion's eyes.
 function Logo() {
   return (
-    <svg className="logo" viewBox="0 0 48 48" aria-label="Bilnions">
-      <path d="M25.5 4.2c10.6.6 18.6 9.4 18.3 20.4-.3 10.9-9.6 19.6-20.6 19.2C12.5 43.4 4 34.4 4.3 23.6 4.6 12.5 14.4 3.6 25.5 4.2z" />
+    <svg className="logo" viewBox="0 0 64 64" aria-label="Bilnions">
+      <rect x="4" y="4" width="56" height="56" rx="18" fill="#0A0A0B" />
+      <rect x="21.5" y="22" width="7" height="16" rx="3.5" fill="#fff" />
+      <rect x="35.5" y="22" width="7" height="16" rx="3.5" fill="#fff" />
     </svg>
   )
 }

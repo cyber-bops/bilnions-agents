@@ -35,7 +35,6 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .top { grid-column: 1 / -1; display: grid; grid-template-columns: 232px 1fr auto; align-items: center; border-bottom: 1px solid var(--rule); background: rgba(255,255,255,.86); backdrop-filter: saturate(1.6) blur(12px); position: relative; z-index: 10; }
 .brand { padding-left: 20px; display: flex; align-items: center; }
 .logo { width: 28px; height: 28px; display: block; }
-.logo path { fill: none; stroke: var(--ink); stroke-width: 4.2; }
 
 /* navigation */
 .side { border-right: 1px solid var(--rule); padding: 14px 12px; display: flex; flex-direction: column; gap: 2px; overflow: auto; background: var(--wash); }
