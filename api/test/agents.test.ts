@@ -876,6 +876,22 @@ describe('a tool call that does not fit', () => {
 })
 
 describe('a busy Groq', () => {
+  it('lets another model answer while the agent\'s model is busy', async () => {
+    const net = fakeNet({ model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const orig = d.fetch
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (String(u).endsWith('/chat/completions') && b?.model === 'openai/gpt-oss-120b') return new Response(JSON.stringify({ error: { message: 'Rate limit reached. Please try again in 20s.' } }), { status: 429 })
+      return orig(u, i)
+    }) as typeof fetch
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    expect(chats(net).at(-1)!.body.model).toBe('llama-3.1-8b-instant')
+    const [a] = await sql<any>(`select model from agents where kind = 'block'`)
+    expect(a.model).not.toBe('llama-3.1-8b-instant') // the agent keeps its own model
+  })
+
   it('waits out a short limit inside the turn', async () => {
     const net = fakeNet({ busy: { times: 1, wait: '0.4s' }, model: [{ content: 'Done.' }] })
     const d = makeDeps(net)
@@ -890,16 +906,16 @@ describe('a busy Groq', () => {
     const id = await startRun(d, 'zome', 'block', 'reconcile', 'ask')
     ;(net as any) // the plan call goes first; then Groq gets busy
     const orig = d.fetch
-    let first = true
+    let first = true // every model is busy during the first turn
     d.fetch = (async (u: any, i: any) => {
       const b = i?.body ? JSON.parse(i.body) : null
       if (first && String(u).endsWith('/chat/completions') && !String(b?.messages?.[0]?.content).startsWith('[[plan]]')) {
-        first = false
         return new Response(JSON.stringify({ error: { message: 'Rate limit reached. Please try again in 30s.' } }), { status: 429 })
       }
       return orig(u, i)
     }) as typeof fetch
     expect(await advance(d, 'zome', id)).toBe('running')
+    first = false
     const [r1] = await sql<any>('select status, plan, lock_until from runs where id = $1', [id])
     expect(r1.status).toBe('running')
     expect(r1.plan.steps).toHaveLength(2)

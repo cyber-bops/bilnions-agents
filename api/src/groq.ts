@@ -54,10 +54,25 @@ async function post(d: Deps, body: unknown) {
     const json = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
     if (r.status === 429 || r.status >= 500) {
       const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
-      if (attempt < 2 && wait <= 8) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
+      if (attempt < 2 && wait <= 3) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
       if (r.status === 429) throw new Busy(Math.min(wait + 1, 120), json.error?.message ?? 'Groq is busy')
     }
     return { r, body: json }
+  }
+}
+
+// Each Groq model has its own per-minute limit. When the chosen one is busy, the
+// next free model on the account answers this one call; the agent keeps its model.
+async function standIn<T>(d: Deps, model: string, call: (m: string) => Promise<T>): Promise<{ res: T; used: string }> {
+  try { return { res: await call(model), used: model } } catch (e) {
+    if (!(e instanceof Busy)) throw e
+    let wait = e.waitSec
+    const others = PREFERRED.filter((m) => m !== model)
+    const onAccount = await listModels(d)
+    for (const m of others.filter((x) => onAccount.includes(x))) {
+      try { return { res: await call(m), used: m } } catch (x) { if (!(x instanceof Busy)) throw x; wait = Math.min(wait, x.waitSec) }
+    }
+    throw new Busy(wait, e.message)
   }
 }
 
@@ -67,8 +82,8 @@ async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]) 
 
 export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]): Promise<Reply> {
   if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
-  let { r, body } = await once(d, model, messages, tools)
-  let used = model, switchedFrom: string | undefined
+  let { res: { r, body }, used } = await standIn(d, model, (m) => once(d, m, messages, tools))
+  let switchedFrom: string | undefined
   // the model was retired or is not on this account: use the best one that is
   const gone = r.status === 404 || body.error?.code === 'model_not_found' || body.error?.code === 'model_decommissioned' || /decommissioned|does not exist/i.test(body.error?.message ?? '')
   if (!r.ok && gone) {
@@ -93,7 +108,11 @@ const isBadToolCall = (e?: { message?: string; code?: string }) => e?.code === '
 export async function think<T>(d: Deps, model: string, system: string, user: string, maxTokens = 900): Promise<{ data: T | null; usage: Reply['usage'] }> {
   if (!d.env.GROQ_API_KEY) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }
   let models = [model]
-  const { r, body } = await post(d, { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })
+  // a plan or a review is a nice-to-have: when every model is busy, go without
+  let first
+  try { first = await standIn(d, model, (m) => post(d, { model: m, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })) }
+  catch (e) { if (e instanceof Busy) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }; throw e }
+  const { r, body } = first.res
   let res = { r, body }
   if (!r.ok && r.status === 404) {
     const next = bestOf((await listModels(d)).filter((m) => !models.includes(m)))
