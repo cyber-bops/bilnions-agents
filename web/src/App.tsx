@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Bilnion, BILNIONS, type Kind } from './Bilnion'
+import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
+import { Crew } from './Crew'
+import { AccountMenu } from './AccountMenu'
 
 function Logo() {
   return (
@@ -18,22 +20,30 @@ const PlusIcon = () => (
 
 // The screen is kept in the address (#/agent/scout), so a refresh or a shared
 // link opens the same agent.
-type Screen = { page: 'home' } | { page: 'another' } | { page: 'agent'; kind: Kind }
+type Screen = { page: 'home' } | { page: 'another' } | { page: 'agent'; kind: Kind } | { page: 'moods' }
 
 function read(): Screen {
   const m = location.hash.match(/^#\/agent\/(\w+)/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
   if (a) return { page: 'agent', kind: a.kind }
   if (location.hash === '#/another') return { page: 'another' }
+  if (import.meta.env.DEV && location.hash === '#/moods') return { page: 'moods' }
   return { page: 'home' }
 }
 
 function AgentScreen({ kind }: { kind: Kind }) {
   const a = BILNIONS.find((b) => b.kind === kind)!
+  const [mood, setMood] = useState<Mood>('happy')
+  useEffect(() => {
+    const moods: Mood[] = ['calm', 'calm', 'curious', 'happy', 'calm']
+    let n = 0
+    const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
+    return () => window.clearInterval(t)
+  }, [kind])
   return (
     <section className="agent" key={kind}>
       <header className="agent-head">
-        <Bilnion agent={a} size={96} />
+        <Bilnion agent={a} size={96} mood={mood} />
         <div>
           <p className="eyebrow">{a.role}</p>
           <h1>{a.name}</h1>
@@ -67,10 +77,9 @@ export default function App() {
       <header className="top">
         <div className="brand"><Logo /></div>
         <nav className="crew" aria-label="Bilnions">
-          {BILNIONS.map((b, i) => (
-            <Bilnion key={b.kind} agent={b} delay={i * 140} active={open === b.kind} onOpen={() => go(`#/agent/${b.name.toLowerCase()}`)} />
-          ))}
+          <Crew open={open} onOpen={(k) => go(`#/agent/${BILNIONS.find((b) => b.kind === k)!.name.toLowerCase()}`)} />
         </nav>
+        <AccountMenu />
       </header>
       <aside className="side">
         <button className={`item${screen.page === 'home' ? ' on' : ''}`} onClick={() => go('#/')}><HomeIcon />Home</button>
@@ -78,6 +87,17 @@ export default function App() {
       </aside>
       <main className="main">
         {screen.page === 'agent' && <AgentScreen kind={screen.kind} />}
+        {import.meta.env.DEV && screen.page === 'moods' && (
+          <div className="moods">
+            {BILNIONS.map((b) => (
+              <div key={b.kind} className="mood-row">
+                {(['calm', 'happy', 'curious', 'surprised', 'sleepy', 'sad', 'love'] as Mood[]).map((m) => (
+                  <figure key={m}><Bilnion agent={b} size={72} mood={m} look={{ x: 0, y: 0 }} /><figcaption>{m}</figcaption></figure>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </main>
     </div>
   )

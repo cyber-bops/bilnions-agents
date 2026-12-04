@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
-// The Bilnions: Zome's agents. Flat, solid shapes with two pill eyes that
-// follow the pointer and blink. Every one has its own silhouette, colour and
-// way of moving.
+// The Bilnions: Zome's agents. Flat shapes with soft light on top, and eyes
+// that carry their feelings. Every one has its own silhouette and colour.
 export type Kind = 'dome' | 'bean' | 'block' | 'capsule'
+export type Mood = 'calm' | 'happy' | 'curious' | 'surprised' | 'sleepy' | 'sad' | 'love'
 
 export type Agent = { kind: Kind; name: string; role: string; about: string }
 
@@ -14,27 +14,55 @@ export const BILNIONS: Agent[] = [
   { kind: 'capsule', name: 'Buzz', role: 'Marketing', about: 'Writes posts, watches ads and tends the funnel.' },
 ]
 
-// each body, and where its eyes sit (centre, spacing, tilt)
-const BODY: Record<Kind, { d: string; eyes: { x: number; y: number; gap: number; tilt: number } }> = {
-  // a gumdrop dome
-  dome: { d: 'M8 50C8 31 18 12 32 12s24 19 24 38c0 5-3 8-8 8H16c-5 0-8-3-8-8z', eyes: { x: 32, y: 36, gap: 9, tilt: 0 } },
-  // a leaning bean
-  bean: { d: 'M23 9c10-4 22 2 24 12 1.6 7.6-3 10-1.4 16.4C47.4 44 54 47 50 54c-4.6 8-18 9-27 4C12 52 7 42 9 31c1.6-9 5.6-18 14-22z', eyes: { x: 31, y: 30, gap: 9, tilt: -8 } },
-  // a soft block
-  block: { d: 'M32 9c18.4 0 23 4.6 23 23s-4.6 23-23 23S9 50.4 9 32 13.6 9 32 9z', eyes: { x: 32, y: 32, gap: 10, tilt: 0 } },
-  // a tall capsule
-  capsule: { d: 'M32 6c8 0 14 6 14 14v24c0 8-6 14-14 14s-14-6-14-14V20c0-8 6-14 14-14z', eyes: { x: 32, y: 26, gap: 8, tilt: 0 } },
+const COLOR: Record<Kind, { base: string; light: string; dark: string }> = {
+  dome: { base: '#FF6A1F', light: '#FF9A5C', dark: '#E5530C' },
+  bean: { base: '#1FB36A', light: '#53D394', dark: '#129255' },
+  block: { base: '#1F1F23', light: '#4A4A52', dark: '#0E0E10' },
+  capsule: { base: '#FF5FCB', light: '#FF95DE', dark: '#E43FAF' },
 }
 
-export function Bilnion({ agent, size = 40, busy = false, active = false, delay = 0, onOpen }: {
-  agent: Agent; size?: number; busy?: boolean; active?: boolean; delay?: number; onOpen?: () => void
+// each body, and where its eyes sit
+const BODY: Record<Kind, { d: string; x: number; y: number; gap: number }> = {
+  dome: { d: 'M8 50C8 31 18 12 32 12s24 19 24 38c0 5-3 8-8 8H16c-5 0-8-3-8-8z', x: 32, y: 37, gap: 10 },
+  bean: { d: 'M23 9c10-4 22 2 24 12 1.6 7.6-3 10-1.4 16.4C47.4 44 54 47 50 54c-4.6 8-18 9-27 4C12 52 7 42 9 31c1.6-9 5.6-18 14-22z', x: 30, y: 30, gap: 10 },
+  block: { d: 'M32 9c18.4 0 23 4.6 23 23s-4.6 23-23 23S9 50.4 9 32 13.6 9 32 9z', x: 32, y: 32, gap: 11 },
+  capsule: { d: 'M32 6c8 0 14 6 14 14v24c0 8-6 14-14 14s-14-6-14-14V20c0-8 6-14 14-14z', x: 32, y: 26, gap: 9 },
+}
+
+// One eye, drawn for a feeling. (cx, cy) is its centre; side is -1 left, 1 right.
+function Eye({ mood, cx, cy, side, shut }: { mood: Mood; cx: number; cy: number; side: number; shut: boolean }) {
+  switch (mood) {
+    case 'happy':
+      return <path className="line" d={`M${cx - 3.4} ${cy + 1.6}q3.4-6 6.8 0`} />
+    case 'sleepy':
+      return <path className="line" d={`M${cx - 3.2} ${cy + 1}q3.2 2.6 6.4 0`} />
+    case 'surprised':
+      return <circle className="eye" cx={cx} cy={cy} r="4.2" />
+    case 'sad':
+      // droopy: each eye leans outward and sits a little lower
+      return <path className="pill" d={`M${cx - side * 1.3} ${cy - 1.5}L${cx + side * 1.3} ${cy + 4.5}`} />
+    case 'love':
+      return <path className="eye" d={`M${cx} ${cy + 4.2}l-4-4a2.4 2.4 0 0 1 4-2.8 2.4 2.4 0 0 1 4 2.8z`} />
+    case 'curious': {
+      const h = side < 0 ? 13 : 8
+      return <rect className={`eye${shut ? ' shut' : ''}`} x={cx - 2.6} y={cy - h / 2} width="5.2" height={h} rx="2.6" />
+    }
+    default:
+      return <rect className={`eye${shut ? ' shut' : ''}`} x={cx - 2.6} y={cy - 5.5} width="5.2" height="11" rx="2.6" />
+  }
+}
+
+export function Bilnion({ agent, size = 40, mood = 'calm', look, walking = false, active = false, delay = 0, onOpen, onHover }: {
+  agent: Agent; size?: number; mood?: Mood; look?: { x: number; y: number }; walking?: boolean; active?: boolean; delay?: number
+  onOpen?: () => void; onHover?: (on: boolean) => void
 }) {
   const ref = useRef<HTMLElement>(null)
-  const [look, setLook] = useState({ x: 0, y: 0 })
+  const [eyesOn, setEyesOn] = useState({ x: 0, y: 0 })
   const [blink, setBlink] = useState(false)
 
-  // the eyes follow the pointer, a little
+  // without a direction given, the eyes follow the pointer
   useEffect(() => {
+    if (look) return
     const move = (e: PointerEvent) => {
       const r = ref.current?.getBoundingClientRect()
       if (!r) return
@@ -42,11 +70,11 @@ export function Bilnion({ agent, size = 40, busy = false, active = false, delay 
       const dy = e.clientY - (r.top + r.height / 2)
       const d = Math.hypot(dx, dy) || 1
       const k = Math.min(1, d / 260)
-      setLook({ x: (dx / d) * 3 * k, y: (dy / d) * 2.4 * k })
+      setEyesOn({ x: (dx / d) * 3 * k, y: (dy / d) * 2.4 * k })
     }
     window.addEventListener('pointermove', move)
     return () => window.removeEventListener('pointermove', move)
-  }, [])
+  }, [look])
 
   // a blink every few seconds, each on its own clock; sometimes twice
   useEffect(() => {
@@ -64,27 +92,47 @@ export function Bilnion({ agent, size = 40, busy = false, active = false, delay 
   }, [])
 
   const b = BODY[agent.kind]
-  const e = b.eyes
+  const c = COLOR[agent.kind]
+  const id = `g-${agent.kind}-${size}`
+  const l = look ?? eyesOn
+  const shut = blink && mood !== 'happy' && mood !== 'sleepy'
   const art = (
     <span className="body" style={{ animationDelay: `${delay}ms` }}>
-      <svg viewBox="4 4 56 56" aria-hidden="true">
-        <path className="fill" d={b.d} />
-        <g style={{ transform: `rotate(${e.tilt}deg)`, transformOrigin: `${e.x}px ${e.y}px` }}>
-          <g className={`eyes${blink ? ' shut' : ''}`} style={{ transform: `translate(${look.x}px, ${look.y}px)` }}>
-            <rect className="eye" x={e.x - e.gap / 2 - 2.6} y={e.y - 5.5} width="5.2" height="11" rx="2.6" />
-            <rect className="eye" x={e.x + e.gap / 2 - 2.6} y={e.y - 5.5} width="5.2" height="11" rx="2.6" />
+      <span className="feel">
+        <svg viewBox="4 4 56 56" aria-hidden="true">
+          <defs>
+            <linearGradient id={id} x1="0" y1="0" x2="0.35" y2="1">
+              <stop offset="0" stopColor={c.light} />
+              <stop offset="0.55" stopColor={c.base} />
+              <stop offset="1" stopColor={c.dark} />
+            </linearGradient>
+          </defs>
+          <path d={b.d} fill={`url(#${id})`} />
+          <g className="eyes" style={{ transform: `translate(${l.x}px, ${l.y}px)` }}>
+            <Eye mood={mood} cx={b.x - b.gap / 2} cy={b.y} side={-1} shut={shut} />
+            <Eye mood={mood} cx={b.x + b.gap / 2} cy={b.y} side={1} shut={shut} />
           </g>
-        </g>
-      </svg>
+          {(mood === 'happy' || mood === 'love') && (
+            <g className="cheeks">
+              <ellipse cx={b.x - b.gap / 2 - 5} cy={b.y + 6} rx="3" ry="1.8" />
+              <ellipse cx={b.x + b.gap / 2 + 5} cy={b.y + 6} rx="3" ry="1.8" />
+            </g>
+          )}
+        </svg>
+      </span>
+      {mood === 'sleepy' && <span className="zz" aria-hidden="true"><i>z</i><i>z</i></span>}
+      {mood === 'surprised' && <span className="bang" aria-hidden="true">!</span>}
+      {mood === 'curious' && <span className="bang" aria-hidden="true">?</span>}
     </span>
   )
-  const cls = `bilnion ${agent.kind}${busy ? ' busy' : ''}${active ? ' active' : ''}`
+  const cls = `bilnion ${agent.kind} mood-${mood}${walking ? ' walking' : ''}${active ? ' active' : ''}`
   const style = { width: size, height: size, animationDelay: `${delay}ms` }
-  if (!onOpen) return <span ref={ref as React.RefObject<HTMLSpanElement>} className={cls} style={style} aria-hidden="true">{art}</span>
+  if (!onOpen) return <span ref={ref as React.RefObject<HTMLSpanElement>} className={cls} style={style} role="img" aria-label={`${agent.name}, feeling ${mood}`}>{art}</span>
   return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} className={cls} style={style} onClick={onOpen} aria-label={`Open ${agent.name}, ${agent.role}`} aria-pressed={active}>
+    <button ref={ref as React.RefObject<HTMLButtonElement>} className={cls} style={style} onClick={onOpen}
+      onPointerEnter={() => onHover?.(true)} onPointerLeave={() => onHover?.(false)} onFocus={() => onHover?.(true)} onBlur={() => onHover?.(false)}
+      aria-label={`Open ${agent.name}, ${agent.role}`} aria-pressed={active}>
       {art}
-      {busy && <span className="orbit"><i /></span>}
       <span className="tip"><b>{agent.name}</b>{agent.role}</span>
     </button>
   )
