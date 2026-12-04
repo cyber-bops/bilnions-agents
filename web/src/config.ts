@@ -29,7 +29,7 @@ const C = {
   partners: { name: 'Zome partners', tint: '#FF5FCB', glyph: 'z', logo: '/logos/zome.svg' },
   ledger: { name: 'Zome ledger', tint: '#1F1F23', glyph: 'z', logo: '/logos/zome.svg' },
   bachs: { name: 'Bachs', tint: '#3B5BDB', glyph: 'bank', logo: '/logos/bachs.svg' },
-  kora: { name: 'Kora', tint: '#7048E8', glyph: 'card', logo: '/logos/kora.svg' },
+  kora: { name: 'Kora', tint: '#7048E8', glyph: 'card', logo: '/logos/kora.png' },
   x: { name: 'X', tint: '#1F1F23', glyph: 'post', logo: '/logos/x.svg' },
   linkedin: { name: 'LinkedIn', tint: '#0A66C2', glyph: 'post', logo: '/logos/linkedin.svg' },
   instagram: { name: 'Instagram', tint: '#E1306C', glyph: 'post', logo: '/logos/instagram.svg' },
