@@ -5,8 +5,9 @@ import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 import { Usage } from './Usage'
 import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings } from './pages'
-import { ATTENTION } from './runs'
 import { Icon } from './icons'
+import { SignIn } from './SignIn'
+import { api, useHome, whenSignedOut } from './api'
 
 function Logo() {
   return (
@@ -43,12 +44,12 @@ const PAGES = NAV.flatMap((g) => g.items.map((i) => i.id)) as PageId[]
 
 // The screen is kept in the address (#/inbox, #/agent/scout), so a refresh
 // or a shared link opens the same place.
-type Screen = { page: PageId } | { page: 'agent'; kind: Kind } | { page: 'moods' }
+type Screen = { page: PageId } | { page: 'agent'; kind: Kind; run: number | null } | { page: 'moods' }
 
 function read(): Screen {
-  const m = location.hash.match(/^#\/agent\/(\w+)/)
+  const m = location.hash.match(/^#\/agent\/(\w+)(?:\/(\d+))?/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
-  if (a) return { page: 'agent', kind: a.kind }
+  if (a) return { page: 'agent', kind: a.kind, run: m[2] ? Number(m[2]) : null }
   const p = location.hash.replace(/^#\/?/, '') as PageId
   if (PAGES.includes(p)) return { page: p }
   if (import.meta.env.DEV && p === ('moods' as PageId)) return { page: 'moods' }
@@ -56,9 +57,22 @@ function read(): Screen {
 }
 
 const slug = (k: Kind) => BILNIONS.find((b) => b.kind === k)!.name.toLowerCase()
-const waiting = BILNIONS.reduce((n, b) => n + ATTENTION[b.kind].count, 0)
 
+// Signed in or not decides what shows; any 401 from the API signs out.
 export default function App() {
+  const [me, setMe] = useState<{ email: string } | null | undefined>(undefined)
+  useEffect(() => {
+    whenSignedOut(() => setMe(null))
+    api<{ email: string }>('/me').then(setMe, () => setMe(null))
+  }, [])
+  if (me === undefined) return <div className="boot" aria-busy="true" />
+  if (me === null) return <SignIn onIn={() => api<{ email: string }>('/me').then(setMe, () => setMe(null))} />
+  return <Dashboard email={me.email} onSignOut={async () => { await api('/auth/logout', { body: {} }).catch(() => {}); setMe(null) }} />
+}
+
+function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void }) {
+  const home = useHome()
+  const waiting = home?.stats.waiting ?? 0
   const [screen, setScreen] = useState<Screen>(read)
   useEffect(() => {
     const on = () => setScreen(read())
@@ -75,7 +89,7 @@ export default function App() {
         <nav className="crew" aria-label="Agents">
           <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>
-        <AccountMenu />
+        <AccountMenu email={email} onSignOut={onSignOut} />
       </header>
       <aside className="side">
         <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat<kbd>N</kbd></button>
@@ -91,12 +105,11 @@ export default function App() {
           </div>
         ))}
         <div className="side-foot">
-          <button className="item"><Icon name="help" />Help and docs</button>
           <div className="plan"><span className="plan-dot" /><span><b>Free</b> · Cloudflare, Neon, Groq</span></div>
         </div>
       </aside>
       <main className="main">
-        {screen.page === 'agent' && <AgentScreen kind={screen.kind} />}
+        {screen.page === 'agent' && <AgentScreen kind={screen.kind} runId={screen.run} />}
         {screen.page === 'home' && <Home />}
         {screen.page === 'inbox' && <Inbox />}
         {screen.page === 'mail' && <Mail />}

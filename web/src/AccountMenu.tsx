@@ -22,7 +22,7 @@ function Avatar({ photo }: { photo?: string }) {
   )
 }
 
-export function AccountMenu({ photo }: { photo?: string }) {
+export function AccountMenu({ photo, email, onSignOut }: { photo?: string; email: string; onSignOut: () => void }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -47,25 +47,22 @@ export function AccountMenu({ photo }: { photo?: string }) {
     items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
   }
 
-  const item = (k: keyof typeof I, label: string, extra?: JSX.Element) => (
-    <button role="menuitem" className="mi" onClick={() => setOpen(false)}><Icon k={k} /><span>{label}</span>{extra}</button>
+  const item = (k: keyof typeof I, label: string, extra?: JSX.Element, go?: () => void) => (
+    <button role="menuitem" className="mi" onClick={() => { setOpen(false); go?.() }}><Icon k={k} /><span>{label}</span>{extra}</button>
   )
 
   return (
     <div className="account" ref={box}>
-      <button className="share">Share<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
       <button ref={btn} className={`avatar${open ? ' open' : ''}`} aria-haspopup="menu" aria-expanded={open} aria-label="Your account" onClick={() => setOpen((o) => !o)}>
         <span><Avatar photo={photo} /></span>
       </button>
       {open && (
         <div className="menu" role="menu" aria-label="Your account" onKeyDown={arrows}>
-          {item('profile', 'Profile')}
-          {item('community', 'Community')}
-          {item('card', 'Subscription', <em className="pro"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z" /></svg>PRO</em>)}
-          {item('settings', 'Settings')}
+          <p className="who">{email}</p>
+          {item('settings', 'Settings', undefined, () => { location.hash = '#/settings' })}
+          {item('card', 'Usage', undefined, () => { location.hash = '#/usage' })}
           <hr />
-          {item('help', 'Help center')}
-          {item('out', 'Sign out')}
+          {item('out', 'Sign out', undefined, onSignOut)}
         </div>
       )}
     </div>

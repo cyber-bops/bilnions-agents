@@ -1,0 +1,94 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Kind } from './Bilnion'
+
+// Talks to the Worker on the same domain (/api), so the session cookie is
+// first-party. In development Vite forwards /api to `wrangler dev`.
+
+export class ApiError extends Error { constructor(public status: number, message: string) { super(message) } }
+
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; csv?: string } = {}): Promise<T> {
+  const r = await fetch(`/api${path}`, {
+    method: opts.method ?? (opts.body !== undefined || opts.csv !== undefined ? 'POST' : 'GET'),
+    credentials: 'same-origin',
+    headers: { 'content-type': opts.csv !== undefined ? 'text/csv' : 'application/json' },
+    body: opts.csv ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
+  }).catch(() => { throw new ApiError(0, 'Could not reach the server. Check your connection.') })
+  const body = await r.json().catch(() => null)
+  if (r.status === 401 && !path.startsWith('/auth')) signedOut()
+  if (!r.ok) throw new ApiError(r.status, body?.error ?? `The server answered ${r.status}.`)
+  return body as T
+}
+
+// A GET that reloads on demand, and every `every` ms if given.
+export function useApi<T>(path: string | null, every?: number) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const seq = useRef(0)
+  const load = useCallback(async () => {
+    if (!path) return
+    const n = ++seq.current
+    try { const d = await api<T>(path); if (n === seq.current) { setData(d); setError(null) } }
+    catch (e) { if (n === seq.current) setError((e as Error).message) }
+  }, [path])
+  useEffect(() => { setData(null); load() }, [load])
+  useEffect(() => {
+    if (!every) return
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') load() }, every)
+    return () => window.clearInterval(t)
+  }, [load, every])
+  return { data, error, loading: data === null && error === null, reload: load }
+}
+
+// --- signed-in state -------------------------------------------------------
+let onSignedOut: (() => void) | null = null
+export const whenSignedOut = (f: () => void) => { onSignedOut = f }
+function signedOut() { onSignedOut?.() }
+
+// --- what needs the person, shared by the header, sidebar and pages --------
+export type Home = {
+  stats: { waiting: number; runsToday: number; sentWeek: number; repliesWeek: number }
+  attention: Record<Kind, { approvals: number; failed: number }>
+  recent: RunRow[]
+}
+let home: Home | null = null
+const subs = new Set<(h: Home | null) => void>()
+export async function refreshHome() {
+  try { home = await api<Home>('/home'); subs.forEach((f) => f(home)) } catch { /* shown by the page that asked */ }
+}
+export function useHome() {
+  const [h, setH] = useState(home)
+  useEffect(() => {
+    subs.add(setH)
+    if (!home) refreshHome()
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshHome() }, 30_000)
+    return () => { subs.delete(setH); window.clearInterval(t) }
+  }, [])
+  return h
+}
+export const needs = (h: Home | null, k: Kind) => (h?.attention[k]?.approvals ?? 0) + (h?.attention[k]?.failed ?? 0)
+
+// --- shapes ----------------------------------------------------------------
+export type AgentRow = { kind: Kind; name: string; role: string; about: string; model: string; instructions: string; standing_task: string; schedule: string; daily_limit: number; approvals: boolean; enabled: boolean; last_scheduled_at: string | null }
+export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; status: 'running' | 'waiting' | 'done' | 'failed'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
+export type Approval = { id: number; run_id: number | null; kind: Kind; type: 'email' | 'post'; title: string; detail: string; payload: any; status: string; error: string | null; created_at?: string }
+export type RunDetail = RunRow & { answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
+export type Contact = { id: number; name: string | null; business: string; email: string | null; phone: string | null; area: string | null; website: string | null; stage: string; source: string; last_touch_at: string | null; created_at: string }
+export type Message = { id: number; direction: 'in' | 'out'; contact_id: number | null; business: string | null; from_addr: string; to_addr: string; subject: string; body: string; created_at: string }
+export type SkillRow = { id: number; kind: Kind | null; name: string; instructions: string }
+export type ConnectorRow = { id: string; name: string; connected: boolean }
+
+// --- time ------------------------------------------------------------------
+export function ago(iso: string | null): string {
+  if (!iso) return '—'
+  const s = (Date.now() - new Date(iso).getTime()) / 1000
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+}
+export function took(a: string, b: string | null): string {
+  if (!b) return '—'
+  const s = Math.round((new Date(b).getTime() - new Date(a).getTime()) / 1000)
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+}

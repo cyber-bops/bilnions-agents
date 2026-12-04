@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
-import { ATTENTION } from './runs'
+import { useHome, needs } from './api'
 
 // The crew in the header: the Bilnions stand in a row, each with its own idle,
 // and now and then feel something. One that needs the person wears a badge
@@ -28,7 +28,7 @@ export function Crew({ open, onOpen }: { open: Kind | null; onOpen: (k: Kind) =>
           const k = b.kind
           if (hover.current === k || open === k) continue
           if (asleep) { next[k] = 'sleepy'; continue }
-          if (ATTENTION[k].count > 0) { next[k] = Math.random() < 0.5 ? 'surprised' : 'calm'; continue }
+          if (need.current[k] > 0) { next[k] = Math.random() < 0.5 ? 'surprised' : 'calm'; continue }
           if (Math.random() < 0.15) next[k] = IDLE[Math.floor(Math.random() * IDLE.length)]
           else if (Math.random() < 0.4) next[k] = 'calm'
         }
@@ -38,12 +38,15 @@ export function Crew({ open, onOpen }: { open: Kind | null; onOpen: (k: Kind) =>
     return () => window.clearInterval(t)
   }, [open])
 
+  const home = useHome()
+  const need = useRef<Record<string, number>>({})
+  for (const b of BILNIONS) need.current[b.kind] = needs(home, b.kind)
   const feel = (k: Kind, m: Mood) => setMoods((p) => ({ ...p, [k]: m }))
 
   return (
     <div className="row-crew">
       {BILNIONS.map((b, i) => {
-        const need = ATTENTION[b.kind].count
+        const need = needs(home, b.kind)
         return (
           <div key={b.kind} className={`spot${need ? ' needs' : ''}`} style={{ animationDelay: `${i * 0.7}s` }}>
             <Bilnion agent={b} size={40} delay={i * 140} mood={open === b.kind ? 'happy' : moods[b.kind]} active={open === b.kind}

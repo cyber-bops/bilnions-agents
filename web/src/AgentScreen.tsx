@@ -1,23 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
-import { SETUP, ATTENTION, type Artifact } from './runs'
-import { CONFIG, MODELS, type Config, type Connector } from './config'
+import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-
-function Bars({ a }: { a: Extract<Artifact, { type: 'bars' }> }) {
-  const max = Math.max(...a.bars.map((b) => b.value))
-  return (
-    <div className="bars" role="img" aria-label={`${a.title}: ${a.bars.map((b) => `${b.label} ${b.value}`).join(', ')}`}>
-      {a.bars.map((b) => (
-        <div key={b.label} className={`bar${b.value === max ? ' peak' : ''}`}>
-          <span className="v">{b.value}</span>
-          <span className="col" style={{ height: `${(b.value / max) * 100}%` }} />
-          <span className="l">{b.label}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
+import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type RunRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
+import { ApprovalItem, Rich } from './Approval'
 
 export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
   return <span className="cdot" style={{ width: size, height: size, color: c.tint }} title={c.name}><Icon name={c.glyph} /></span>
@@ -65,8 +51,21 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (id: string
   )
 }
 
-function Panel({ cfg, set }: { cfg: Config; set: (c: Partial<Config>) => void }) {
+// Which backend connector each listed connector is.
+const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'Google Places': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
+const SCHEDULES = ['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask']
+
+function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p: Partial<AgentRow>) => void; kind: Kind; runs: RunRow[] | null; current: number | null }) {
   const [tab, setTab] = useState<'agent' | 'settings'>('agent')
+  const [instr, setInstr] = useState(agent.instructions)
+  const [task, setTask] = useState(agent.standing_task)
+  const [limit, setLimit] = useState(String(agent.daily_limit))
+  useEffect(() => { setInstr(agent.instructions); setTask(agent.standing_task); setLimit(String(agent.daily_limit)) }, [agent.kind])
+  const conns = useApi<ConnectorRow[]>('/connectors').data
+  const skills = (useApi<SkillRow[]>('/skills').data ?? []).filter((s) => !s.kind || s.kind === kind)
+  const listed = CONFIG[kind].connectors
+  const on = (c: Connector) => conns?.find((x) => x.id === CONN_ID[c.name])?.connected
+  const slug = agent.name.toLowerCase()
   return (
     <aside className="panel">
       <div className="tabs" role="tablist">
@@ -76,58 +75,121 @@ function Panel({ cfg, set }: { cfg: Config; set: (c: Partial<Config>) => void })
       {tab === 'agent' ? (
         <>
           <Fold title="Model">
-            <ModelPicker value={cfg.model} onChange={(model) => set({ model })} />
-            <textarea className="instr" placeholder="Add instructions for the agent…" value={cfg.instructions} onChange={(e) => set({ instructions: e.target.value })} rows={3} />
+            <ModelPicker value={agent.model} onChange={(model) => save({ model })} />
+            <textarea className="instr" placeholder="Add instructions for the agent…" value={instr} onChange={(e) => setInstr(e.target.value)}
+              onBlur={() => instr !== agent.instructions && save({ instructions: instr })} rows={3} />
           </Fold>
-          <Fold title="Connectors" count={cfg.connectors.length}>
+          <Fold title="Connectors" count={listed.length}>
             <ul className="rows">
-              {cfg.connectors.map((c) => (
-                <li key={c.name}><Dot c={c} size={28} /><span>{c.name}</span><Icon name="check" className="ic ok" /></li>
+              {listed.map((c) => (
+                <li key={c.name}><Dot c={c} size={28} /><span>{c.name}</span>{on(c) ? <Icon name="check" className="ic ok" /> : <span className="off-note">Not connected</span>}</li>
               ))}
-              <li className="more"><span className="cdot add" style={{ width: 28, height: 28 }}><Icon name="plus" /></span><span>Add a connector</span><Icon name="chevron" className="ic" /></li>
+              <li className="more"><a href="#/connectors"><span className="cdot add" style={{ width: 28, height: 28 }}><Icon name="plus" /></span><span>Manage connectors</span><Icon name="chevron" className="ic" /></a></li>
             </ul>
           </Fold>
-          <Fold title="Skills" count={cfg.skills.length}>
-            <ul className="rows skills">
-              {cfg.skills.map((s) => <li key={s.name}><Icon name={s.icon} className="ic sk" /><span>{s.name}</span></li>)}
-            </ul>
+          <Fold title="Skills" count={skills.length}>
+            {skills.length ? (
+              <ul className="rows skills">{skills.map((s) => <li key={s.id}><Icon name="bolt" className="ic sk" /><span>{s.name}</span>{!s.kind && <span className="off-note">All agents</span>}</li>)}</ul>
+            ) : <p className="note">No skills yet. <a href="#/skills">Write one</a> to teach {agent.name} how you like things done.</p>}
+          </Fold>
+          <Fold title="Recent runs" count={runs?.length ?? 0}>
+            {runs?.length ? (
+              <ul className="rows runs-mini">
+                {runs.slice(0, 8).map((r) => (
+                  <li key={r.id} className={r.id === current ? 'on' : ''}><a href={`#/agent/${slug}/${r.id}`}><span className={`sdot ${r.status}`} /><span className="grow ell">{r.ask}</span><span className="mute small">{ago(r.started_at)}</span></a></li>
+                ))}
+              </ul>
+            ) : <p className="note">No runs yet.</p>}
           </Fold>
         </>
       ) : (
         <div className="settings">
           <label className="row">
-            <span><b>Ask me before sending</b><small>Every email and post waits for your approval.</small></span>
-            <input type="checkbox" className="switch" checked={cfg.approvals} onChange={(e) => set({ approvals: e.target.checked })} />
+            <span><b>Ask me before sending</b><small>Every email and post waits for your approval. Off: drafts go out as soon as the run ends.</small></span>
+            <input type="checkbox" className="switch" checked={agent.approvals} onChange={(e) => save({ approvals: e.target.checked })} />
+          </label>
+          <label className="row">
+            <span><b>On</b><small>Off: {agent.name} does not run on its schedule.</small></span>
+            <input type="checkbox" className="switch" checked={agent.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
           </label>
           <label className="field"><b>Runs</b>
-            <select value={cfg.schedule} onChange={(e) => set({ schedule: e.target.value })}>
-              {['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask'].map((o) => <option key={o}>{o}</option>)}
+            <select value={agent.schedule} onChange={(e) => save({ schedule: e.target.value })}>
+              {[...new Set([agent.schedule, ...SCHEDULES])].map((o) => <option key={o}>{o}</option>)}
             </select>
+            <small className="mute">Lagos time.</small>
+          </label>
+          <label className="field"><b>On each scheduled run</b>
+            <textarea className="instr" rows={4} value={task} placeholder={`What ${agent.name} should do when it runs on its own`} onChange={(e) => setTask(e.target.value)}
+              onBlur={() => task !== agent.standing_task && save({ standing_task: task })} />
           </label>
           <label className="field"><b>Daily limit</b>
-            <span className="num"><input type="number" min={0} max={500} value={cfg.dailyLimit} onChange={(e) => set({ dailyLimit: Number(e.target.value) })} /> actions a day</span>
+            <span className="num"><input type="number" min={0} max={500} value={limit} onChange={(e) => setLimit(e.target.value)}
+              onBlur={() => Number(limit) !== agent.daily_limit && save({ daily_limit: Number(limit) })} /> drafts a day</span>
           </label>
-          <p className="note">Settings are kept on this page until the agent backend is live.</p>
         </div>
       )}
     </aside>
   )
 }
 
-export function AgentScreen({ kind }: { kind: Kind }) {
+// Ideas for a first ask, matched to what each agent can do today.
+const STARTERS: Record<Kind, string[]> = {
+  dome: ['Find private clinics in Lekki and draft a first email to each one with an email address.', 'Which contacts replied, and what should I say back?'],
+  bean: ['Which contacts have we not followed up with?', 'Summarise where our contacts stand.'],
+  block: ['What do you need from me to start reconciling payouts?'],
+  capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
+}
+
+export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null }) {
   const a = BILNIONS.find((b) => b.kind === kind)!
-  const r = SETUP[kind].run
-  const [cfg, setCfg] = useState<Config>(CONFIG[kind])
-  useEffect(() => setCfg(CONFIG[kind]), [kind])
-  const set = (c: Partial<Config>) => setCfg((p) => { const n = { ...p, ...c }; CONFIG[kind] = n; return n })
+  const slug = a.name.toLowerCase()
+  const agents = useApi<AgentRow[]>('/agents')
+  const [agent, setAgent] = useState<AgentRow | null>(null)
+  useEffect(() => { setAgent(agents.data?.find((x) => x.kind === kind) ?? null) }, [agents.data, kind])
+  const [saveErr, setSaveErr] = useState<string | null>(null)
+  const save = async (p: Partial<AgentRow>) => {
+    if (!agent) return
+    const before = agent
+    setAgent({ ...agent, ...p }); setSaveErr(null)
+    try { setAgent(await api<AgentRow>(`/agents/${kind}`, { method: 'PATCH', body: p })); agents.reload() }
+    catch (e) { setAgent(before); setSaveErr((e as Error).message) }
+  }
+
+  const runs = useApi<RunRow[]>(`/runs?kind=${kind}&limit=20`, 15_000)
+  const current = runId ?? runs.data?.[0]?.id ?? null
+  const [poll, setPoll] = useState<number | undefined>(undefined)
+  const run = useApi<RunDetail>(current ? `/runs/${current}` : null, poll)
+  const live = run.data?.status === 'running'
+  useEffect(() => { setPoll(live ? 2000 : undefined); if (!live && run.data) { runs.reload(); refreshHome() } }, [live])
+
+  const home = useHome()
+  const need = needs(home, kind)
+  const [ask, setAsk] = useState('')
+  const [sending, setSending] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const send = async (text: string) => {
+    if (!text.trim()) return
+    setSending(true); setErr(null)
+    try {
+      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text } })
+      setAsk('')
+      location.hash = `#/agent/${slug}/${r.id}`
+      runs.reload(); refreshHome()
+    } catch (e) { setErr((e as Error).message) }
+    setSending(false)
+  }
+
   const [mood, setMood] = useState<Mood>('happy')
   useEffect(() => {
+    if (live) { setMood('curious'); return }
     const moods: Mood[] = ['calm', 'calm', 'curious', 'happy', 'calm']
     let n = 0
     const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
     return () => window.clearInterval(t)
-  }, [kind])
-  const model = MODELS.find((m) => m.id === cfg.model) ?? MODELS[0]
+  }, [kind, live])
+  const modelOf = (id?: string) => MODELS.find((m) => m.id === id) ?? MODELS[0]
+  const r = run.data
+  const pending = r?.approvals.filter((x) => x.status === 'pending').length ?? 0
 
   return (
     <div className="workspace" key={kind}>
@@ -136,55 +198,63 @@ export function AgentScreen({ kind }: { kind: Kind }) {
         <div className="hero">
           <Bilnion agent={a} size={72} mood={mood} />
           <h1>{a.name}</h1>
-          <p className="about">{a.about}</p>
+          <p className="about">{agent?.about ?? a.about}</p>
           <div className="dots">
-            {cfg.connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}
-            {cfg.connectors.length > 5 && <span className="cdot more" style={{ width: 34, height: 34 }}>+{cfg.connectors.length - 5}</span>}
+            {CONFIG[kind].connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}
           </div>
         </div>
 
-        {ATTENTION[kind].count > 0 && (
+        {need > 0 && (
           <div className="attention" role="status">
             <span className="pulse" aria-hidden="true" />
-            <div><b>Needs your attention</b>{ATTENTION[kind].items.map((t) => <span key={t}>{t}</span>)}</div>
-            <button className="review">Review<Icon name="chevron" /></button>
+            <div><b>Needs your attention</b>
+              {(home?.attention[kind]?.approvals ?? 0) > 0 && <span>{home!.attention[kind].approvals} {home!.attention[kind].approvals === 1 ? 'draft is' : 'drafts are'} waiting for your approval</span>}
+              {(home?.attention[kind]?.failed ?? 0) > 0 && <span>{home!.attention[kind].failed} {home!.attention[kind].failed === 1 ? 'run' : 'runs'} failed today</span>}
+            </div>
+            <a className="review" href="#/inbox">Review<Icon name="chevron" /></a>
           </div>
         )}
 
-        <div className="run">
-          <p className="example"><Icon name="info" />Example run. Real runs appear here once the agent is connected.</p>
-          <div className="you"><span className="me">Y</span><b>You</b></div>
-          <p className="ask">{r.ask}</p>
-          <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{model.label} · {model.name}</span></div>
-          <ol className="steps">
-            {r.steps.map((st, i) => (
-              <li key={i} className={st.state ?? 'done'} style={{ animationDelay: `${150 + i * 220}ms` }}>
-                <Icon name={st.icon} />{st.text}{st.state === 'waiting' && <em>Waiting for you</em>}
-              </li>
-            ))}
-          </ol>
-          <div className="answer" style={{ animationDelay: `${300 + r.steps.length * 220}ms` }}>
-            <p className="lead">{r.lead}</p>
-            {r.points.map((p) => <p key={p.label}><b>{p.label}:</b> {p.text}</p>)}
+        {runs.error && <p className="err" role="alert">{runs.error}</p>}
+        {runs.data && !runs.data.length && !current && (
+          <div className="starters">
+            <p className="group-name">Try asking</p>
+            {STARTERS[kind].map((s) => <button key={s} className="starter" onClick={() => send(s)} disabled={sending}><Icon name="up" />{s}</button>)}
           </div>
-          <figure className="artifact" style={{ animationDelay: `${450 + r.steps.length * 220}ms` }}>
-            <figcaption>{r.artifact.title}</figcaption>
-            {r.artifact.type === 'bars' ? <Bars a={r.artifact} /> : (
-              <table>
-                <thead><tr>{r.artifact.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                <tbody>{r.artifact.rows.map((row, i) => <tr key={i}>{row.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>
-              </table>
-            )}
-          </figure>
-        </div>
+        )}
 
-        <form className="composer" onSubmit={(e) => e.preventDefault()}>
-          <input disabled placeholder={`Ask ${a.name} to do something… (available once the agent is connected)`} aria-label={`Message ${a.name}`} />
-          <button disabled aria-label="Send"><Icon name="up" /></button>
+        {r && (
+          <div className="run" key={r.id}>
+            <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span></div>
+            <p className="ask">{r.ask}</p>
+            <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
+            <ol className="steps">
+              {r.steps.map((st, i) => (
+                <li key={i} className={st.state}>
+                  <Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}
+                </li>
+              ))}
+              {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
+            </ol>
+            {r.status === 'failed' && <p className="err" role="alert">This run stopped: {r.error}</p>}
+            {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
+            {r.approvals.length > 0 && (
+              <section className="drafts">
+                <p className="group-name">{pending ? `Drafts for your approval · ${pending} waiting` : 'Drafts'}</p>
+                <ul className="list inbox">{r.approvals.map((x) => <ApprovalItem key={x.id} a={x} showAgent={false} onDone={() => run.reload()} />)}</ul>
+              </section>
+            )}
+          </div>
+        )}
+
+        <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask) }}>
+          <input value={ask} onChange={(e) => setAsk(e.target.value)} placeholder={live ? `${a.name} is working…` : `Ask ${a.name} to do something…`} aria-label={`Message ${a.name}`} disabled={sending || live} />
+          <button disabled={sending || live || !ask.trim()} aria-label="Send"><Icon name="up" /></button>
         </form>
+        {(err || saveErr) && <p className="err composer-err" role="alert">{err ?? saveErr}</p>}
         </div>
       </section>
-      <Panel cfg={cfg} set={set} />
+      {agent ? <Panel agent={agent} save={save} kind={kind} runs={runs.data} current={current} /> : <aside className="panel" aria-busy="true" />}
     </div>
   )
 }
