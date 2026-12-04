@@ -1,6 +1,7 @@
 import { MODELS } from './config'
 import { BILNIONS, Bilnion } from './Bilnion'
 import { useApi } from './api'
+import { Page } from './pages'
 
 type U = { days: number; byAgent: { kind: string; runs: number; failed: number; tokens_in: number; tokens_out: number }[]; byDay: { day: string; runs: number; tokens: number }[] }
 type R = { kind: string; model: string; tokens_in: number; tokens_out: number }[]
@@ -18,9 +19,8 @@ export function Usage() {
   const path = pts.map((v, i) => `${i === 0 ? 'M' : 'L'}${(i / 29) * 400} ${112 - (v / max) * 100}`).join(' ')
   const byModel = (id: string) => (runs ?? []).filter((r) => r.model === id).reduce((n, r) => n + (r.tokens_in ?? 0) + (r.tokens_out ?? 0), 0)
   return (
+    <Page title="Usage">
     <div className="usage">
-      <h1>Usage</h1>
-      <p className="about">What the agents use on AI, which models and which agents. Groq’s free tier covers it today.</p>
       {q.error && <p className="err" role="alert">{q.error}</p>}
       <div className="ugrid">
         <section className="card">
@@ -47,5 +47,6 @@ export function Usage() {
         </section>
       </div>
     </div>
+    </Page>
   )
 }

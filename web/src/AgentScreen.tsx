@@ -4,6 +4,7 @@ import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
 import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
 import { ApprovalItem, Rich } from './Approval'
+import { toast } from './ui'
 
 export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
   return (
@@ -191,7 +192,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     if (!agent) return
     const before = agent
     setAgent({ ...agent, ...p }); setSaveErr(null)
-    try { setAgent(await api<AgentRow>(`/agents/${kind}`, { method: 'PATCH', body: p })); agents.reload() }
+    try { setAgent(await api<AgentRow>(`/agents/${kind}`, { method: 'PATCH', body: p })); agents.reload(); toast('Saved') }
     catch (e) { setAgent(before); setSaveErr((e as Error).message) }
   }
 
@@ -272,7 +273,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           {!fresh && <a className="btn ghost newc" href={`#/agent/${slug}/new`}><Icon name="plus" />New chat</a>}
         </div>
 
-        {need > 0 && (
+        {/* only when what needs you is not already on screen below */}
+        {need > 0 && !(runs.some((r) => r.approvals.some((x) => x.status === 'pending')) && !(home?.attention[kind]?.failed)) && (
           <div className="attention" role="status">
             <span className="pulse" aria-hidden="true" />
             <div><b>Needs your attention</b>

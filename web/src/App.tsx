@@ -8,6 +8,7 @@ import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connec
 import { Icon } from './icons'
 import { SignIn } from './SignIn'
 import { api, useHome, whenSignedOut } from './api'
+import { Toaster, Palette, AgentPicker, type Place } from './ui'
 
 // The Bilnions mark: an ink tile with a Bilnion's eyes.
 function Logo() {
@@ -77,6 +78,23 @@ export default function App() {
 function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void }) {
   const home = useHome()
   const waiting = home?.stats.waiting ?? 0
+  const [palette, setPalette] = useState(false)
+  const [picking, setPicking] = useState(false)
+  // ⌘K opens the switcher; N, outside a text box, starts a new chat
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable)
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p) }
+      else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); setPicking(true) }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const places: Place[] = [
+    ...BILNIONS.map((b) => ({ id: `chat-${b.kind}`, label: `New chat with ${b.name}`, icon: 'plus', hash: `#/agent/${slug(b.kind)}/new`, group: 'Start', kind: b.kind, hint: b.role })),
+    ...BILNIONS.map((b) => ({ id: `open-${b.kind}`, label: b.name, icon: 'runs', hash: `#/agent/${slug(b.kind)}`, group: 'Agents', kind: b.kind, hint: b.role })),
+    ...NAV.flatMap((g) => g.items.map((i) => ({ id: i.id, label: i.label, icon: i.icon, hash: `#/${i.id}`, group: 'Pages', hint: g.group }))),
+  ]
   const [screen, setScreen] = useState<Screen>(read)
   useEffect(() => {
     const on = () => setScreen(read())
@@ -93,10 +111,16 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         <nav className="crew" aria-label="Agents">
           <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>
-        <AccountMenu email={email} onSignOut={onSignOut} />
+        <div className="top-right">
+          <button className="jump" onClick={() => setPalette(true)} aria-label="Jump to"><Icon name="search" /><span>Jump to…</span><kbd>⌘K</kbd></button>
+          <AccountMenu email={email} onSignOut={onSignOut} />
+        </div>
       </header>
       <aside className="side">
-        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}/new`)}><Icon name="plus" />New chat<kbd>N</kbd></button>
+        <div className="newchat-wrap">
+          <button className="newchat" onClick={() => setPicking((p) => !p)} aria-haspopup="menu" aria-expanded={picking}><Icon name="plus" />New chat<kbd>N</kbd></button>
+          <AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} />
+        </div>
         {NAV.map((g) => (
           <div key={g.group} className="nav-group">
             <p className="group-name">{g.group}</p>
@@ -108,10 +132,9 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
             ))}
           </div>
         ))}
-        <div className="side-foot">
-          <div className="plan"><span className="plan-dot" /><span><b>Free</b> · Cloudflare, Neon, Groq</span></div>
-        </div>
       </aside>
+      <Palette places={places} open={palette} onClose={() => setPalette(false)} />
+      <Toaster />
       <main className="main">
         {screen.page === 'agent' && <AgentScreen kind={screen.kind} runId={screen.run} />}
         {screen.page === 'home' && <Home />}

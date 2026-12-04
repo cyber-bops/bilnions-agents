@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Bilnion, BILNIONS } from './Bilnion'
 import { api, refreshHome, type Approval } from './api'
+import { toast } from './ui'
 
 // One draft waiting for the person. Open it to read or edit it; approving an
 // email sends it, approving a post marks it ready to publish.
@@ -21,6 +22,7 @@ export function ApprovalItem({ a, onDone, showAgent = true }: { a: Approval; onD
     try {
       const r = await api<{ status: string }>(`/approvals/${a.id}/${action}`, { body: action === 'approve' ? edited : {} })
       setStatus(r.status); setOpen(false)
+      toast(action === 'decline' ? 'Declined' : a.type === 'email' ? `Sent to ${a.payload?.to}` : 'Approved, ready to post')
     } catch (e) { setError((e as Error).message); if (action === 'approve') setStatus('failed') }
     setBusy(false)
     refreshHome(); onDone?.()

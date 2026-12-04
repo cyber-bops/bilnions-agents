@@ -4,7 +4,8 @@ import { CONFIG } from './config'
 import { Icon } from './icons'
 import { Dot } from './AgentScreen'
 import { ApprovalItem } from './Approval'
-import { api, useApi, useHome, needs, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory } from './api'
+import { toast } from './ui'
+import { api, useApi, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory } from './api'
 
 // Every page but an agent's workspace, each reading the API. Nothing here is
 // made up: until something happens, a page says so.
@@ -12,14 +13,16 @@ import { api, useApi, useHome, needs, refreshHome, ago, took, type AgentRow, typ
 const agent = (k: Kind) => BILNIONS.find((b) => b.kind === k)!
 const slug = (k: Kind) => agent(k).name.toLowerCase()
 
-export function Page({ title, desc, actions, children }: { title: string; desc?: string; actions?: React.ReactNode; children: React.ReactNode }) {
+export function Page({ title, count, actions, children }: { title: string; desc?: string; count?: number; actions?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="page">
-      <header className="page-head">
-        <div><h1>{title}</h1>{desc && <p className="about">{desc}</p>}</div>
-        {actions && <div className="page-actions">{actions}</div>}
+      <header className="page-bar">
+        <div className="page-bar-in">
+          <h1>{title}{count !== undefined && count > 0 && <span className="pcount">{count}</span>}</h1>
+          {actions && <div className="page-actions">{actions}</div>}
+        </div>
       </header>
-      {children}
+      <div className="page-body">{children}</div>
     </div>
   )
 }
@@ -36,77 +39,92 @@ export function Empty({ icon, title, text, action }: { icon: string; title: stri
 }
 
 function Loading({ error }: { error?: string | null }) {
-  return error ? <p className="err" role="alert">{error}</p> : <div className="loading" aria-busy="true"><span /><span /><span /></div>
+  return error ? <p className="err" role="alert">{error}</p> : (
+    <div className="skel" aria-busy="true" aria-label="Loading">{[0, 1, 2, 3].map((i) => <div key={i} className="skel-row"><span className="skel-dot" /><span className="skel-line" style={{ width: `${62 - i * 9}%` }} /></div>)}</div>
+  )
 }
 
-function greeting() {
-  const h = new Date().getHours()
-  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
-}
 
 const STATUS: Record<string, string> = { running: 'Working', waiting: 'Waiting for you', done: 'Done', failed: 'Failed' }
+
+// When a schedule next fires, in words (Lagos time).
+function nextRun(schedule: string, enabled: boolean): string {
+  if (!enabled) return 'Off'
+  if (schedule === 'Only when I ask') return 'When you ask'
+  return schedule.replace('Every day at', 'Daily ·').replace('Weekdays at', 'Weekdays ·').replace(/^(\w+)s at/, '$1s ·')
+}
 
 export function Home() {
   const home = useHome()
   const agents = useApi<AgentRow[]>('/agents')
+  const drafts = useApi<Approval[]>('/approvals?status=pending', 20_000)
   const s = home?.stats
-  const waiting = BILNIONS.filter((b) => needs(home, b.kind) > 0)
+  const failed = BILNIONS.filter((b) => (home?.attention[b.kind]?.failed ?? 0) > 0)
   const row = (k: Kind) => agents.data?.find((a) => a.kind === k)
   const latest = (k: Kind) => home?.recent.find((r) => r.kind === k)
+  const stat = (label: string, value: number | undefined, href: string) => (
+    <a className="kpi" href={href}><b>{value ?? '–'}</b><span>{label}</span></a>
+  )
   return (
-    <Page title={greeting()} desc="Here is what your agents are up to today.">
-      <div className="stats">
-        <div className="stat"><span>Waiting for you</span><b>{s?.waiting ?? '–'}</b><small>{s?.waiting ? 'Drafts to approve' : 'Nothing to approve'}</small></div>
-        <div className="stat"><span>Runs today</span><b>{s?.runsToday ?? '–'}</b><small>Last 24 hours</small></div>
-        <div className="stat"><span>Emails sent</span><b>{s?.sentWeek ?? '–'}</b><small>Last 7 days</small></div>
-        <div className="stat"><span>Replies</span><b>{s?.repliesWeek ?? '–'}</b><small>Last 7 days</small></div>
+    <Page title="Home">
+      <div className="kpis">
+        {stat('waiting for you', s?.waiting, '#/inbox')}
+        {stat('runs today', s?.runsToday, '#/runs')}
+        {stat('emails sent this week', s?.sentWeek, '#/mail')}
+        {stat('replies this week', s?.repliesWeek, '#/mail')}
       </div>
 
-      {waiting.length > 0 && (
-        <section className="sec">
-          <div className="block-head"><h2>Needs you</h2><a href="#/inbox" className="link">Open inbox<Icon name="arrow" /></a></div>
-          <ul className="list">
-            {waiting.map((b) => {
-              const at = home!.attention[b.kind]
+      <div className="home-grid">
+        <section>
+          <div className="block-head"><h2>Needs you</h2>{(drafts.data?.length ?? 0) > 5 && <a href="#/inbox" className="link">All {drafts.data!.length}<Icon name="arrow" /></a>}</div>
+          {!drafts.data ? <Loading error={drafts.error} /> : drafts.data.length || failed.length ? (
+            <ul className="list inbox">
+              {failed.map((b) => (
+                <li key={`f-${b.kind}`} className="failed-row">
+                  <Bilnion agent={b} size={26} mood="sad" look={{ x: 0, y: 0 }} />
+                  <div className="grow"><b>{home!.attention[b.kind].failed === 1 ? 'A run failed' : `${home!.attention[b.kind].failed} runs failed`}</b><span className="mute">{b.name} · today</span></div>
+                  <a className="btn" href={`#/agent/${slug(b.kind)}${home!.attention[b.kind].failedRun ? `/${home!.attention[b.kind].failedRun}` : ''}`}>See why</a>
+                </li>
+              ))}
+              {drafts.data.slice(0, 5).map((a) => <ApprovalItem key={a.id} a={a} onDone={() => drafts.reload()} />)}
+            </ul>
+          ) : <div className="caught"><Icon name="check" /><b>You’re all caught up</b><span className="mute">Drafts and failed runs show up here.</span></div>}
+        </section>
+
+        <section>
+          <div className="block-head"><h2>Agents</h2></div>
+          <ul className="list agents-list">
+            {BILNIONS.map((b) => {
+              const r = row(b.kind), last = latest(b.kind), at = home?.attention[b.kind]
+              const working = last?.status === 'running'
+              const waiting = at?.approvals ?? 0
               return (
                 <li key={b.kind}>
-                  <Bilnion agent={b} size={28} mood="surprised" look={{ x: 0, y: 0 }} />
-                  <div className="grow"><b>{[at.approvals && `${at.approvals} ${at.approvals === 1 ? 'draft' : 'drafts'} to approve`, at.failed && `${at.failed} failed ${at.failed === 1 ? 'run' : 'runs'}`].filter(Boolean).join(' · ')}</b><span className="mute">{b.name} · {b.role}</span></div>
-                  <a className="btn" href={at.approvals ? '#/inbox' : `#/agent/${slug(b.kind)}${at.failedRun ? `/${at.failedRun}` : ''}`}>Review</a>
+                  <a className="agent-row" href={`#/agent/${slug(b.kind)}`}>
+                    <Bilnion agent={b} size={32} mood={working ? 'curious' : waiting ? 'surprised' : 'calm'} look={{ x: 0, y: 0 }} />
+                    <span className="grow">
+                      <b>{b.name}</b>
+                      <span className={`astate${working ? ' busy' : waiting ? ' needs' : ''}`}>
+                        {working ? 'Working now' : waiting ? `${waiting} ${waiting === 1 ? 'draft' : 'drafts'} waiting` : last ? `Last ran ${ago(last.started_at)}` : 'Not run yet'}
+                      </span>
+                    </span>
+                    <span className="mute small next">{r ? nextRun(r.schedule, r.enabled) : ''}</span>
+                  </a>
                 </li>
               )
             })}
           </ul>
         </section>
-      )}
-
-      <section className="sec">
-        <div className="block-head"><h2>Your agents</h2></div>
-        <div className="agents">
-          {BILNIONS.map((b) => {
-            const r = row(b.kind), last = latest(b.kind)
-            return (
-              <a key={b.kind} className="agent-card" href={`#/agent/${slug(b.kind)}`}>
-                <Bilnion agent={b} size={36} mood={last?.status === 'running' ? 'curious' : 'calm'} />
-                <b>{b.name}</b>
-                <span className="mute">{b.role}</span>
-                <span className={`state${last?.status === 'running' ? ' busy' : ''}`}><i />
-                  {last?.status === 'running' ? 'Working now' : r && !r.enabled ? 'Off' : r ? (r.schedule === 'Only when I ask' ? 'When you ask' : r.schedule) : ' '}
-                </span>
-              </a>
-            )
-          })}
-        </div>
-      </section>
+      </div>
 
       {home && home.recent.length > 0 && (
         <section className="sec">
-          <div className="block-head"><h2>Latest runs</h2><a href="#/runs" className="link">All runs<Icon name="arrow" /></a></div>
+          <div className="block-head"><h2>Activity</h2><a href="#/runs" className="link">All runs<Icon name="arrow" /></a></div>
           <ul className="list">
             {home.recent.map((r) => (
               <li key={r.id}>
                 <Bilnion agent={agent(r.kind)} size={24} mood="calm" look={{ x: 0, y: 0 }} />
-                <a className="grow plain" href={`#/agent/${slug(r.kind)}/${r.id}`}><b className="ell">{r.ask}</b><span className="mute">{agent(r.kind).name} · {ago(r.started_at)}</span></a>
+                <a className="grow plain" href={`#/agent/${slug(r.kind)}/${r.id}`}><b className="ell">{r.ask}</b><span className="mute">{agent(r.kind).name} · {r.trigger === 'schedule' ? 'on schedule · ' : ''}{ago(r.started_at)}</span></a>
                 <span className={`tag ${r.status}`}>{STATUS[r.status]}</span>
               </li>
             ))}
@@ -125,12 +143,12 @@ export function Inbox() {
   const all = async () => {
     if (!q.data?.length || !confirm(`Approve all ${q.data.length}? Emails are sent straight away.`)) return
     setBusy(true)
-    try { const r = await api<{ approved: number; failed: number }>('/approvals/approve-all', { body: {} }); setNote(`${r.approved} approved${r.failed ? `, ${r.failed} could not be sent` : ''}.`) }
+    try { const r = await api<{ approved: number; failed: number }>('/approvals/approve-all', { body: {} }); toast(`${r.approved} approved${r.failed ? `, ${r.failed} could not be sent` : ''}`, r.failed ? 'err' : 'ok') }
     catch (e) { setNote((e as Error).message) }
     setBusy(false); q.reload(); refreshHome()
   }
   return (
-    <Page title="Inbox" desc="Everything the agents want you to approve, in one place. Open a draft to read or change it."
+    <Page title="Inbox" count={tab === 'pending' ? q.data?.length : undefined}
       actions={tab === 'pending' && (q.data?.length ?? 0) > 1 ? <button className="btn" onClick={all} disabled={busy}><Icon name="check" />Approve all</button> : undefined}>
       <div className="seg">{(['pending', 'approved', 'declined', 'failed'] as const).map((t) => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{{ pending: 'Waiting', approved: 'Approved', declined: 'Declined', failed: 'Not sent' }[t]}</button>)}</div>
       {note && <p className="note" role="status">{note}</p>}
@@ -163,7 +181,7 @@ function Composer({ to: to0 = '', subject: subject0 = '', replyTo, inline, onSen
   const [err, setErr] = useState<string | null>(null)
   const sendIt = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setErr(null)
-    try { await api('/messages', { body: { to, subject, body, reply_to_id: replyTo ?? null } }); setBody(''); onSent() }
+    try { await api('/messages', { body: { to, subject, body, reply_to_id: replyTo ?? null } }); setBody(''); toast(`Sent to ${to}`); onSent() }
     catch (x) { setErr((x as Error).message) }
     setBusy(false)
   }
@@ -285,7 +303,7 @@ export function Briefings() {
     </section>
   )
   return (
-    <Page title="Briefings" desc="A short note every weekday morning, and a report every Monday, counted from what the agents did. Each one is also emailed to you.">
+    <Page title="Briefings">
       <div className="split">
         {col(daily, 'Daily briefing', 'Weekdays · 07:30', 'The first one arrives on the next weekday at 07:30: runs, emails, replies and what needs you.')}
         {col(weekly, 'Weekly report', 'Mondays · 08:00', 'Each Monday at 08:00: the past seven days, agent by agent.')}
@@ -298,7 +316,7 @@ export function Runs() {
   const [kind, setKind] = useState<Kind | ''>('')
   const q = useApi<RunRow[]>(`/runs?limit=100${kind ? `&kind=${kind}` : ''}`, 15_000)
   return (
-    <Page title="Runs" desc="Every task an agent has done, with each step it took.">
+    <Page title="Runs" count={q.data?.length}>
       <div className="filters">
         <button className={`chip-f${!kind ? ' on' : ''}`} onClick={() => setKind('')}>All</button>
         {BILNIONS.map((b) => <button key={b.kind} className={`chip-f${kind === b.kind ? ' on' : ''}`} onClick={() => setKind(b.kind)}>{b.name}</button>)}
@@ -334,7 +352,7 @@ export function Schedules() {
     try { await api(`/agents/${k}`, { method: 'PATCH', body: p }); q.reload() } catch (e) { setErr((e as Error).message) }
   }
   return (
-    <Page title="Schedules" desc="When each agent works on its own, in Lagos time. Change what it does on each run from its screen.">
+    <Page title="Schedules">
       {err && <p className="err" role="alert">{err}</p>}
       <div className="table-card">
         {!q.data ? <Loading error={q.error} /> : (
@@ -374,20 +392,20 @@ export function Contacts() {
 
   const importCsv = async (f: File) => {
     setMsg(null)
-    try { const r = await api<{ added: number; skipped: number }>('/contacts/import', { csv: await f.text() }); setMsg(`${r.added} added${r.skipped ? `, ${r.skipped} already saved` : ''}.`); q.reload() }
+    try { const r = await api<{ added: number; skipped: number }>('/contacts/import', { csv: await f.text() }); toast(`${r.added} added${r.skipped ? `, ${r.skipped} already saved` : ''}`); q.reload() }
     catch (e) { setMsg((e as Error).message) }
   }
   const add = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
-    try { await api('/contacts', { body: f }); setAdding(false); setMsg(`${f.business} added.`); q.reload() } catch (err) { setMsg((err as Error).message) }
+    try { await api('/contacts', { body: f }); setAdding(false); toast(`${f.business} added`); q.reload() } catch (err) { setMsg((err as Error).message) }
   }
   const setStageOf = async (c: Contact, s: string) => {
     try { await api(`/contacts/${c.id}`, { method: 'PATCH', body: { stage: s } }); q.reload() } catch (e) { setMsg((e as Error).message) }
   }
 
   return (
-    <Page title="Contacts" desc="The clinics, businesses and people the agents reach out to, and where each one stands."
+    <Page title="Contacts" count={q.data?.length}
       actions={<>
         <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importCsv(f); e.target.value = '' }} />
         <button className="btn" onClick={() => file.current?.click()} title="Columns: business, email, phone, area, website"><Icon name="file" />Import CSV</button>
@@ -441,12 +459,12 @@ export function Skills() {
     try {
       if (edit.id) await api(`/skills/${edit.id}`, { method: 'PATCH', body: { name: edit.name, instructions: edit.instructions } })
       else await api('/skills', { body: edit })
-      setEdit(null); q.reload()
+      setEdit(null); q.reload(); toast('Skill saved')
     } catch (e) { setErr((e as Error).message) }
   }
   const remove = async (s: SkillRow) => { if (confirm(`Delete “${s.name}”?`)) { await api(`/skills/${s.id}`, { method: 'DELETE' }).catch(() => {}); setEdit(null); q.reload() } }
   return (
-    <Page title="Skills" desc="Instructions an agent follows on every run: how you like emails written, who to leave out, what to check first." actions={<button className="btn primary" onClick={() => setEdit({ name: '', instructions: '', kind: null })}><Icon name="plus" />New skill</button>}>
+    <Page title="Skills" actions={<button className="btn primary" onClick={() => setEdit({ name: '', instructions: '', kind: null })}><Icon name="plus" />New skill</button>}>
       {edit && (
         <div className="card skill-edit">
           <div className="inline-form">
@@ -530,7 +548,7 @@ export function Settings() {
   const s = q.data
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
-    try { await api('/settings', { method: 'PATCH', body: { name: name ?? s?.name } }); setMsg('Saved.'); q.reload() } catch (err) { setMsg((err as Error).message) }
+    try { await api('/settings', { method: 'PATCH', body: { name: name ?? s?.name } }); toast('Saved'); q.reload() } catch (err) { setMsg((err as Error).message) }
   }
   return (
     <Page title="Settings">
@@ -560,17 +578,17 @@ export function Knowledge() {
   const [text, setText] = useState('')
   const [who, setWho] = useState<Kind | ''>('')
   const saveBrief = async () => {
-    try { await api('/settings', { method: 'PATCH', body: { brief } }); setMsg('Saved. Every agent reads it from the next run.'); settings.reload(); setBrief(null) } catch (e) { setMsg((e as Error).message) }
+    try { await api('/settings', { method: 'PATCH', body: { brief } }); toast('Brief saved'); settings.reload(); setBrief(null) } catch (e) { setMsg((e as Error).message) }
   }
   const add = async (e: React.FormEvent) => {
     e.preventDefault()
-    try { await api('/memories', { body: { text, kind: who || null } }); setText(''); mem.reload() } catch (err) { setMsg((err as Error).message) }
+    try { await api('/memories', { body: { text, kind: who || null } }); setText(''); mem.reload(); toast('Remembered') } catch (err) { setMsg((err as Error).message) }
   }
   const edit = async (m: Memory, t: string) => { if (t.trim() && t !== m.text) { await api(`/memories/${m.id}`, { method: 'PATCH', body: { text: t } }).catch(() => {}); mem.reload() } }
   const remove = async (m: Memory) => { await api(`/memories/${m.id}`, { method: 'DELETE' }).catch(() => {}); mem.reload() }
   const list = (mem.data ?? []).filter((m) => !kind || m.kind === kind || m.kind === null)
   return (
-    <Page title="Knowledge" desc="What the agents know before they start: the brief about Zome, and what they have been asked to remember.">
+    <Page title="Knowledge">
       <section className="sec brief">
         <div className="block-head"><h2>About Zome</h2><span className="mute small">Every agent reads this</span></div>
         {!settings.data ? <Loading error={settings.error} /> : (
