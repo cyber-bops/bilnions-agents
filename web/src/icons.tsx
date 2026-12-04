@@ -17,6 +17,8 @@ const P: Record<string, JSX.Element> = {
   chevron: <path d="m9 6 6 6-6 6" />,
   caret: <path d="m7 10 5 5 5-5" />,
   up: <path d="M12 19V5M6 11l6-6 6 6" />,
+  info: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></>,
+  bell: <><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" /><path d="M10 20a2 2 0 0 0 4 0" /></>,
 }
 
 export function Icon({ name, className }: { name: string; className?: string }) {

@@ -9,7 +9,7 @@ function Bars({ a }: { a: Extract<Artifact, { type: 'bars' }> }) {
   return (
     <div className="bars" role="img" aria-label={`${a.title}: ${a.bars.map((b) => `${b.label} ${b.value}`).join(', ')}`}>
       {a.bars.map((b) => (
-        <div key={b.label} className="bar">
+        <div key={b.label} className={`bar${b.value === max ? ' peak' : ''}`}>
           <span className="v">{b.value}</span>
           <span className="col" style={{ height: `${(b.value / max) * 100}%` }} />
           <span className="l">{b.label}</span>
@@ -132,6 +132,7 @@ export function AgentScreen({ kind }: { kind: Kind }) {
   return (
     <div className="workspace" key={kind}>
       <section className="chat">
+        <div className="thread">
         <div className="hero">
           <Bilnion agent={a} size={72} mood={mood} />
           <h1>{a.name}</h1>
@@ -146,12 +147,12 @@ export function AgentScreen({ kind }: { kind: Kind }) {
           <div className="attention" role="status">
             <span className="pulse" aria-hidden="true" />
             <div><b>Needs your attention</b>{ATTENTION[kind].items.map((t) => <span key={t}>{t}</span>)}</div>
-            <button className="review">Review</button>
+            <button className="review">Review<Icon name="chevron" /></button>
           </div>
         )}
 
         <div className="run">
-          <p className="example">Example run · the agent isn’t connected yet</p>
+          <p className="example"><Icon name="info" />Example run. Real runs appear here once the agent is connected.</p>
           <div className="you"><span className="me">Y</span><b>You</b></div>
           <p className="ask">{r.ask}</p>
           <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{model.label} · {model.name}</span></div>
@@ -181,6 +182,7 @@ export function AgentScreen({ kind }: { kind: Kind }) {
           <input disabled placeholder={`Ask ${a.name} to do something… (available once the agent is connected)`} aria-label={`Message ${a.name}`} />
           <button disabled aria-label="Send"><Icon name="up" /></button>
         </form>
+        </div>
       </section>
       <Panel cfg={cfg} set={set} />
     </div>
