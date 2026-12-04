@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
+import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
 import { ApprovalItem, Rich } from './Approval'
 import { toast } from './ui'
 
@@ -138,6 +138,12 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
             <textarea className="instr" rows={4} value={task} placeholder={`What ${agent.name} should do when it runs on its own`} onChange={(e) => setTask(e.target.value)}
               onBlur={() => task !== agent.standing_task && save({ standing_task: task })} />
           </label>
+          <label className="field"><b>Monthly AI budget</b>
+            <span className="num"><input type="number" min={0} step={100000} defaultValue={agent.monthly_budget} key={agent.kind}
+              onBlur={(e) => Number(e.target.value) !== agent.monthly_budget && save({ monthly_budget: Number(e.target.value) })} /> tokens</span>
+            <span className="budget"><i style={{ width: `${agent.monthly_budget ? Math.min(100, (agent.used_this_month / agent.monthly_budget) * 100) : 0}%` }} /></span>
+            <small className="mute">{agent.used_this_month.toLocaleString()} used this month{agent.monthly_budget ? ` of ${agent.monthly_budget.toLocaleString()}` : ', no limit'}. {agent.name} pauses when it is used up. 0 means no limit.</small>
+          </label>
           <label className="field"><b>Daily limit</b>
             <span className="num"><input type="number" min={0} max={500} value={limit} onChange={(e) => setLimit(e.target.value)}
               onBlur={() => Number(limit) !== agent.daily_limit && save({ daily_limit: Number(limit) })} /> drafts a day</span>
@@ -156,26 +162,79 @@ const STARTERS: Record<Kind, string[]> = {
   capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
 }
 
-function RunView({ r, a, modelOf, live, onChange }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void }) {
+const STEP_ICON: Record<PlanStep['status'], string> = { todo: 'dot', doing: 'clock', done: 'check', skipped: 'x' }
+
+function Rating({ r, onChange }: { r: RunDetail; onChange: () => void }) {
+  const [asking, setAsking] = useState(false)
+  const [note, setNote] = useState('')
+  const rate = async (rating: 1 | -1, n = '') => {
+    try { const x = await api<{ remembered: boolean }>(`/runs/${r.id}/rate`, { body: { rating, note: n } }); toast(x.remembered ? 'Thanks. It will remember that.' : 'Thanks'); setAsking(false); onChange() }
+    catch (e) { toast((e as Error).message, 'err') }
+  }
+  return (
+    <div className="rating">
+      {r.rating ? <span className="mute small">{r.rating > 0 ? 'You liked this run' : 'You flagged this run'}{r.rating_note ? `: ${r.rating_note}` : ''}</span> : asking ? (
+        <form className="rate-why" onSubmit={(e) => { e.preventDefault(); rate(-1, note) }}>
+          <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should it do differently? It will remember." />
+          <button className="btn primary">Save</button><button type="button" className="btn ghost" onClick={() => setAsking(false)}>Cancel</button>
+        </form>
+      ) : (
+        <>
+          <button className="btn ghost icon" onClick={() => rate(1)} aria-label="Good run" title="Good run">👍</button>
+          <button className="btn ghost icon" onClick={() => setAsking(true)} aria-label="Not good" title="Not good: tell it why">👎</button>
+        </>
+      )}
+    </div>
+  )
+}
+
+function RunView({ r, a, modelOf, live, onChange, onContinue }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void; onContinue?: () => void }) {
   const pending = r.approvals.filter((x) => x.status === 'pending').length
+  const plan = r.plan
+  const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
+  const left = plan ? plan.steps.length - doneN : 0
+  const [why, setWhy] = useState(false)
   return (
     <div className="run">
       <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span></div>
       <p className="ask">{r.ask}</p>
       <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
+      {plan && (
+        <div className="plan-card">
+          <div className="plan-head"><b>Plan</b><span className="mute small">{plan.goal}</span><span className="plan-n">{doneN}/{plan.steps.length}</span></div>
+          <div className="plan-bar"><i style={{ width: `${(doneN / plan.steps.length) * 100}%` }} /></div>
+          <ol className="plan-steps">
+            {plan.steps.map((st, i) => (
+              <li key={i} className={st.status}><Icon name={STEP_ICON[st.status]} /><span>{st.text}{st.note && <em> · {st.note}</em>}</span></li>
+            ))}
+          </ol>
+        </div>
+      )}
       <ol className="steps">
-        {r.steps.map((st, i) => (
+        {r.steps.filter((st) => !st.text.startsWith('Plan step ')).map((st, i) => (
           <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>
         ))}
         {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
       </ol>
       {r.status === 'failed' && <p className="err" role="alert">This run stopped: {r.error}</p>}
       {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
+      {r.review && (
+        <div className={`review-chip ${r.review.verdict}`}>
+          <button onClick={() => setWhy(!why)} aria-expanded={why}><Icon name="check" />{r.review.fixed ? `Checked and fixed ${r.review.fixed} ${r.review.fixed === 1 ? 'draft' : 'drafts'} before you saw ${r.review.fixed === 1 ? 'it' : 'them'}` : 'Checked: no problems found'}{r.review.notes.length > 0 && <Icon name="caret" className={`caret${why ? '' : ' shut'}`} />}</button>
+          {why && r.review.notes.length > 0 && <ul>{r.review.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+        </div>
+      )}
       {r.approvals.length > 0 && (
         <section className="drafts">
           <p className="group-name">{pending ? `Drafts for your approval · ${pending} waiting` : 'Drafts'}</p>
           <ul className="list inbox">{r.approvals.map((x) => <ApprovalItem key={x.id} a={x} showAgent={false} onDone={onChange} />)}</ul>
         </section>
+      )}
+      {!live && r.status !== 'running' && (
+        <div className="run-foot">
+          {onContinue && left > 0 && r.status !== 'failed' && <button className="btn" onClick={onContinue}><Icon name="arrow" />Continue the plan ({left} left)</button>}
+          <Rating r={r} onChange={onChange} />
+        </div>
       )}
     </div>
   )
@@ -300,7 +359,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           </div>
         )}
 
-        {runs.map((r) => <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} onChange={() => { thread.reload(); refreshHome() }} />)}
+        {runs.map((r, i) => <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} onChange={() => { thread.reload(); refreshHome() }}
+          onContinue={i === runs.length - 1 ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined} />)}
         <div ref={end} className="thread-end" />
 
         <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask) }}>

@@ -5,7 +5,7 @@ import { Icon } from './icons'
 import { Dot } from './AgentScreen'
 import { ApprovalItem } from './Approval'
 import { toast } from './ui'
-import { api, useApi, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory } from './api'
+import { api, useApi, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory, type Goal } from './api'
 
 // Every page but an agent's workspace, each reading the API. Nothing here is
 // made up: until something happens, a page says so.
@@ -73,6 +73,12 @@ export function Home() {
         {stat('emails sent this week', s?.sentWeek, '#/mail')}
         {stat('replies this week', s?.repliesWeek, '#/mail')}
       </div>
+
+      {home && home.goals.length > 0 && (
+        <section className="goals-strip">
+          {home.goals.slice(0, 3).map((g) => <a key={g.id} className="goal-tile" href="#/knowledge"><GoalBar g={g} /></a>)}
+        </section>
+      )}
 
       <div className="home-grid">
         <section>
@@ -675,6 +681,67 @@ export function Settings() {
   )
 }
 
+const MEASURES: Record<string, string> = { signed_up: 'Contacts signed up', replies: 'Replies received', emails_sent: 'Emails sent', contacts_added: 'Contacts added', manual: 'Counted by hand' }
+
+function GoalBar({ g }: { g: Goal }) {
+  const pct = Math.min(100, Math.round((g.current / g.target) * 100))
+  return (
+    <div className="goal">
+      <div className="goal-top">
+        <span className="goal-who">{g.kind ? <Bilnion agent={agent(g.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} /> : <Icon name="bolt" />}</span>
+        <b className="ell">{g.title}</b>
+        <span className="goal-n">{g.current}<span className="mute">/{g.target}</span></span>
+      </div>
+      <div className={`goal-bar${pct >= 100 ? ' hit' : ''}`}><i style={{ width: `${pct}%` }} /></div>
+      <span className="mute small">{MEASURES[g.metric]}{g.due ? ` · by ${new Date(g.due).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}</span>
+    </div>
+  )
+}
+
+function Goals() {
+  const q = useApi<Goal[]>('/goals')
+  const [title, setTitle] = useState('')
+  const [target, setTarget] = useState('')
+  const [metric, setMetric] = useState('signed_up')
+  const [who, setWho] = useState<Kind | ''>('')
+  const [due, setDue] = useState('')
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try { await api('/goals', { body: { title, target: Number(target), metric, kind: who || null, due: due || null } }); setTitle(''); setTarget(''); setDue(''); q.reload(); toast('Goal set. Every run now works towards it.') }
+    catch (err) { toast((err as Error).message, 'err') }
+  }
+  const bump = async (g: Goal, by: number) => { await api(`/goals/${g.id}`, { method: 'PATCH', body: { progress: Math.max(0, g.progress + by) } }).catch(() => {}); q.reload() }
+  const remove = async (g: Goal) => { await api(`/goals/${g.id}`, { method: 'DELETE' }).catch(() => {}); q.reload() }
+  return (
+    <section className="sec">
+      <div className="block-head"><h2>Goals</h2><span className="mute small">Every agent sees these and works towards them</span></div>
+      <form className="inline-form card goal-form" onSubmit={add}>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Clinics signed up this quarter" required style={{ flex: '2 1 220px' }} />
+        <select value={metric} onChange={(e) => setMetric(e.target.value)} aria-label="Measured by">{Object.entries(MEASURES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        <input type="number" min={1} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Target" required style={{ flex: '0 0 96px' }} />
+        <input type="date" value={due} onChange={(e) => setDue(e.target.value)} aria-label="Due" style={{ flex: '0 0 150px' }} />
+        <select value={who} onChange={(e) => setWho(e.target.value as Kind | '')} aria-label="Whose goal" style={{ flex: '0 0 130px' }}>
+          <option value="">Company</option>{BILNIONS.map((b) => <option key={b.kind} value={b.kind}>{b.name}</option>)}
+        </select>
+        <button className="btn primary">Set goal</button>
+      </form>
+      {!q.data ? <Loading error={q.error} /> : q.data.length ? (
+        <ul className="list goals-list">
+          {q.data.map((g) => (
+            <li key={g.id}>
+              <GoalBar g={g} />
+              <div className="row-actions">
+                {g.metric === 'manual' && <><button className="btn ghost icon" onClick={() => bump(g, -1)} aria-label="Minus one">−</button><button className="btn ghost icon" onClick={() => bump(g, 1)} aria-label="Plus one">+</button></>}
+                <button className="btn ghost icon x" onClick={() => remove(g)} aria-label="Remove goal"><Icon name="x" /></button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <Empty icon="bolt" title="No goals yet" text="Set what you are aiming for, like 50 clinics signed up by March. Progress counts itself from what the agents do." />}
+    </section>
+  )
+}
+
 // What every agent reads before it works: the company brief, written by the
 // person, and the facts the agents (or the person) asked to keep.
 export function Knowledge() {
@@ -697,6 +764,7 @@ export function Knowledge() {
   const list = (mem.data ?? []).filter((m) => !kind || m.kind === kind || m.kind === null)
   return (
     <Page title="Knowledge">
+      <Goals />
       <section className="sec brief">
         <div className="block-head"><h2>About Zome</h2><span className="mute small">Every agent reads this</span></div>
         {!settings.data ? <Loading error={settings.error} /> : (

@@ -873,3 +873,43 @@ button.tline-row:hover { background: var(--wash); }
   .toasts { bottom: calc(76px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 860px) { .shell { grid-template-rows: 60px 1fr; } .workspace .panel, .workspace .panel-scrim { top: 60px; bottom: calc(64px + env(safe-area-inset-bottom)); } }
+
+/* ===== plans, reviews, ratings, goals, budgets ===== */
+.plan-card { margin: 12px 0 14px 28px; padding: 12px 14px; border-radius: 12px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule); }
+.plan-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
+.plan-head .mute { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.plan-bar, .goal-bar, .budget { height: 4px; border-radius: 4px; background: var(--hover); margin: 8px 0; overflow: hidden; }
+.plan-bar i, .goal-bar i, .budget i { display: block; height: 100%; border-radius: 4px; background: var(--ink); transition: width .4s var(--ease); }
+.goal-bar.hit i { background: #1FAE6A; }
+.plan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.plan-steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; color: var(--ink-2); }
+.plan-steps li .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--ink-3); }
+.plan-steps li.done { color: var(--ink); } .plan-steps li.done .ic { color: #1FAE6A; }
+.plan-steps li.doing .ic { color: var(--accent); }
+.plan-steps li.skipped { text-decoration: line-through; color: var(--ink-3); }
+.plan-steps em { font-style: normal; color: var(--ink-3); }
+.review-chip { margin: 10px 0 0 28px; font-size: 12.5px; }
+.review-chip button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: #E9F8F0; color: #0E7A47; font-weight: 500; }
+.review-chip button .ic { width: 14px; height: 14px; }
+.review-chip.fixed button { background: #EEF0FF; color: var(--accent); }
+.review-chip ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); display: grid; gap: 2px; }
+.run-foot { display: flex; align-items: center; gap: 10px; margin: 14px 0 0 28px; flex-wrap: wrap; }
+.rating { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.rating .btn.icon { font-size: 15px; filter: grayscale(.4); }
+.rating .btn.icon:hover { filter: none; }
+.rate-why { display: flex; gap: 6px; flex: 1; min-width: 280px; }
+.rate-why input { flex: 1; height: 32px; border: 0; border-radius: 8px; padding: 0 10px; font: inherit; font-size: 13px; box-shadow: inset 0 0 0 1px var(--rule); }
+.rate-why input:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--focus); }
+.goal { display: grid; gap: 0; min-width: 0; flex: 1; }
+.goal-top { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.goal-top b { font-weight: 600; flex: 1; }
+.goal-who { display: grid; place-items: center; width: 20px; color: var(--ink-3); }
+.goal-who .ic { width: 15px; height: 15px; }
+.goal-n { font-weight: 600; font-variant-numeric: tabular-nums; }
+.goals-list li { align-items: center !important; }
+.goal-form select { flex: 1 1 150px; }
+.goals-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: -12px 0 28px; }
+.goal-tile { padding: 12px 14px; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule); text-decoration: none; color: inherit; transition: box-shadow .15s; }
+.goal-tile:hover { box-shadow: 0 2px 8px rgba(10,10,11,.06), inset 0 0 0 1px #DCDCE0; }
+.budget { margin: 4px 0 2px; }
