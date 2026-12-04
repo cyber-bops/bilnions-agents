@@ -80,6 +80,9 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   const waiting = home?.stats.waiting ?? 0
   const [palette, setPalette] = useState(false)
   const [picking, setPicking] = useState(false)
+  // on a phone the sidebar slides in; any navigation closes it
+  const [side, setSide] = useState(false)
+  useEffect(() => { const close = () => setSide(false); window.addEventListener('hashchange', close); return () => window.removeEventListener('hashchange', close) }, [])
   // ⌘K opens the switcher; N, outside a text box, starts a new chat
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -107,7 +110,10 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   return (
     <div className="shell">
       <header className="top">
-        <div className="brand"><Logo /><span className="brand-name">Bilnions</span></div>
+        <div className="brand">
+          <button className="menu-btn" onClick={() => setSide((v) => !v)} aria-label="Menu" aria-expanded={side}><Icon name="menu" /></button>
+          <Logo /><span className="brand-name">Bilnions</span>
+        </div>
         <nav className="crew" aria-label="Agents">
           <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>
@@ -116,7 +122,8 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
           <AccountMenu email={email} onSignOut={onSignOut} />
         </div>
       </header>
-      <aside className="side">
+      {side && <div className="side-scrim" onClick={() => setSide(false)} aria-hidden="true" />}
+      <aside className={`side${side ? ' open' : ''}`}>
         <div className="newchat-wrap">
           <button className="newchat" onClick={() => setPicking((p) => !p)} aria-haspopup="menu" aria-expanded={picking}><Icon name="plus" />New chat<kbd>N</kbd></button>
           <AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} />

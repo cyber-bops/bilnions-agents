@@ -258,9 +258,12 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   }, [kind, live])
   const modelOf = (id?: string) => pretty(id ?? MODELS[0].id)
   const fresh = !current
+  // the side panel folds away so the conversation can use the width; remembered per browser
+  const [panel, setPanel] = useState(() => { try { return localStorage.getItem('bilnions.panel') !== 'closed' && window.innerWidth > 1100 } catch { return true } })
+  const togglePanel = () => setPanel((p) => { try { localStorage.setItem('bilnions.panel', p ? 'closed' : 'open') } catch { /* private mode */ } return !p })
 
   return (
-    <div className="workspace" key={kind}>
+    <div className={`workspace${panel ? '' : ' wide'}`} key={kind}>
       <section className="chat">
         <div className="thread">
         <div className={`hero${fresh ? '' : ' small'}`}>
@@ -270,7 +273,10 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
             <p className="about">{agent?.about ?? a.about}</p>
           </div>
           {fresh && <div className="dots">{CONFIG[kind].connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}</div>}
-          {!fresh && <a className="btn ghost newc" href={`#/agent/${slug}/new`}><Icon name="plus" />New chat</a>}
+          <div className="hero-actions">
+            {!fresh && <a className="btn ghost" href={`#/agent/${slug}/new`}><Icon name="plus" />New chat</a>}
+            <button className={`btn ghost icon${panel ? ' on' : ''}`} onClick={togglePanel} aria-pressed={panel} aria-label={panel ? 'Hide settings panel' : 'Show settings panel'} title={panel ? 'Hide panel' : 'Show panel'}><Icon name="panel" /></button>
+          </div>
         </div>
 
         {/* only when what needs you is not already on screen below */}
@@ -305,7 +311,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
         {(err || saveErr) && <p className="err composer-err" role="alert">{err ?? saveErr}</p>}
         </div>
       </section>
-      {agent ? <Panel agent={agent} save={save} kind={kind} runs={threads.data} current={thread.data?.thread_id ?? null} /> : <aside className="panel" aria-busy="true" />}
+      {panel && (agent ? <Panel agent={agent} save={save} kind={kind} runs={threads.data} current={thread.data?.thread_id ?? null} /> : <aside className="panel" aria-busy="true" />)}
+      {panel && <div className="panel-scrim" onClick={togglePanel} aria-hidden="true" />}
     </div>
   )
 }

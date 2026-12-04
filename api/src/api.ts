@@ -262,8 +262,8 @@ export function makeApi(w: Wiring) {
     const rows = await c.get('d').sql(
       `select m.id, m.direction, m.contact_id, c.business, m.reply_to_id, m.from_addr, m.to_addr, m.subject, m.body, m.created_at
          from messages m left join contacts c on c.id = m.contact_id
-        where m.workspace_id = $1 and ($2::text is null or m.direction = $2) order by m.created_at desc limit $3`,
-      [ws(c), c.req.query('direction') ?? null, num(c.req.query('limit'), 100, 500)])
+        where m.workspace_id = $1 and ($2::text is null or m.direction = $2) and ($4::bigint is null or m.contact_id = $4) order by m.created_at desc limit $3`,
+      [ws(c), c.req.query('direction') ?? null, num(c.req.query('limit'), 100, 500), c.req.query('contact_id') ? Number(c.req.query('contact_id')) : null])
     return c.json(rows)
   })
   // write and send an email yourself (a new one, or a reply in a conversation)
