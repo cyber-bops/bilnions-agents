@@ -84,15 +84,16 @@ export function makeApi(w: Wiring) {
         (select count(*) from messages where workspace_id = $1 and direction = 'out' and created_at >= $3) sent_week,
         (select count(*) from messages where workspace_id = $1 and direction = 'in' and created_at >= $3) replies_week`,
       [w, since(1), since(7)])
-    const attention = await d.sql<{ kind: string; n: string; failed: string }>(
+    const attention = await d.sql<{ kind: string; n: string; failed: string; failed_run: string | null }>(
       `select a.kind,
         (select count(*) from approvals p where p.workspace_id = a.workspace_id and p.kind = a.kind and p.status = 'pending') n,
-        (select count(*) from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2) failed
+        (select count(*) from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2) failed,
+        (select r.id from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2 order by r.id desc limit 1) failed_run
        from agents a where a.workspace_id = $1`, [w, since(1)])
     const recent = await d.sql(`select id, kind, trigger, ask, status, started_at, finished_at from runs where workspace_id = $1 order by started_at desc limit 6`, [w])
     return c.json({
       stats: { waiting: +s.waiting, runsToday: +s.runs_today, sentWeek: +s.sent_week, repliesWeek: +s.replies_week },
-      attention: Object.fromEntries(attention.map((a) => [a.kind, { approvals: +a.n, failed: +a.failed }])),
+      attention: Object.fromEntries(attention.map((a) => [a.kind, { approvals: +a.n, failed: +a.failed, failedRun: a.failed_run ? Number(a.failed_run) : null }])),
       recent,
     })
   })

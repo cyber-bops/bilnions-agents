@@ -72,7 +72,7 @@ export function Home() {
                 <li key={b.kind}>
                   <Bilnion agent={b} size={28} mood="surprised" look={{ x: 0, y: 0 }} />
                   <div className="grow"><b>{[at.approvals && `${at.approvals} ${at.approvals === 1 ? 'draft' : 'drafts'} to approve`, at.failed && `${at.failed} failed ${at.failed === 1 ? 'run' : 'runs'}`].filter(Boolean).join(' · ')}</b><span className="mute">{b.name} · {b.role}</span></div>
-                  <a className="btn" href={at.approvals ? '#/inbox' : `#/agent/${slug(b.kind)}`}>Review</a>
+                  <a className="btn" href={at.approvals ? '#/inbox' : `#/agent/${slug(b.kind)}${at.failedRun ? `/${at.failedRun}` : ''}`}>Review</a>
                 </li>
               )
             })}

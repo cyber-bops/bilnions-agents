@@ -520,6 +520,9 @@ describe('the API', () => {
     expect(h.stats.waiting).toBe(1)
     expect(h.stats.runsToday).toBe(1)
     expect(h.attention.capsule.approvals).toBe(1)
+    expect(h.attention.capsule.failedRun).toBeNull()
+    const [f] = await sql<any>(`insert into runs (workspace_id, kind, trigger, ask, model, status, started_at) values ('zome', 'block', 'ask', 'x', 'm', 'failed', '2026-12-07T08:30:00Z') returning id`)
+    expect((await c.req('GET', '/api/home')).body.attention.block).toEqual({ approvals: 0, failed: 1, failedRun: Number(f.id) })
   })
 
   it('keeps memory and the brief editable', async () => {

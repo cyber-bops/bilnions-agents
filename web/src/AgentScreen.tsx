@@ -274,7 +274,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
               {(home?.attention[kind]?.approvals ?? 0) > 0 && <span>{home!.attention[kind].approvals} {home!.attention[kind].approvals === 1 ? 'draft is' : 'drafts are'} waiting for your approval</span>}
               {(home?.attention[kind]?.failed ?? 0) > 0 && <span>{home!.attention[kind].failed} {home!.attention[kind].failed === 1 ? 'run' : 'runs'} failed today</span>}
             </div>
-            <a className="review" href="#/inbox">Review<Icon name="chevron" /></a>
+            {/* drafts wait in the Inbox; a failed run opens itself */}
+            <a className="review" href={(home?.attention[kind]?.approvals ?? 0) > 0 ? '#/inbox' : `#/agent/${slug}/${home?.attention[kind]?.failedRun ?? ''}`}>Review<Icon name="chevron" /></a>
           </div>
         )}
 

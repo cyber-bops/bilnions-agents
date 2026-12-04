@@ -47,7 +47,7 @@ function signedOut() { onSignedOut?.() }
 // --- what needs the person, shared by the header, sidebar and pages --------
 export type Home = {
   stats: { waiting: number; runsToday: number; sentWeek: number; repliesWeek: number }
-  attention: Record<Kind, { approvals: number; failed: number }>
+  attention: Record<Kind, { approvals: number; failed: number; failedRun: number | null }>
   recent: RunRow[]
 }
 let home: Home | null = null
