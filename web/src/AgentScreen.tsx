@@ -277,7 +277,7 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
           {r.answer && <button className="btn ghost icon" onClick={() => copy(plain(r.answer!))} aria-label="Copy answer" title="Copy"><Icon name="copy" /></button>}
           {last && onRetry && r.status !== 'failed' && r.status !== 'stopped' && <button className="btn ghost icon" onClick={onRetry} aria-label="Regenerate" title="Ask again"><Icon name="redo" /></button>}
           <Rating r={r} onChange={onChange} />
-          {onContinue && left > 0 && r.status !== 'failed' && r.status !== 'stopped' && <button className="btn foot-continue" onClick={onContinue}><Icon name="arrow" />Continue the plan ({left} left)</button>}
+          {onContinue && r.ran_out && left > 0 && r.status !== 'failed' && r.status !== 'stopped' && <button className="btn foot-continue" onClick={onContinue}><Icon name="arrow" />Continue the plan ({left} left)</button>}
         </div>
       )}
     </div>
@@ -303,6 +303,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const threads = useApi<ThreadRow[]>(`/runs?kind=${kind}&threads=1&limit=30`, 15_000)
   const current = runId === 'new' ? null : runId ?? (threads.data?.[0]?.kind === kind ? threads.data[0].id : null)
   const [poll, setPoll] = useState<number | undefined>(undefined)
+  // what you just sent, shown at once while the server catches up
+  const [outbox, setOutbox] = useState<{ text: string; files: string[]; after: number } | null>(null)
   const thread = useApi<{ thread_id: number; runs: RunDetail[] }>(current ? `/runs/${current}` : null, poll)
   const runs = (thread.data?.runs ?? []).filter((r) => r.kind === kind)
   const last = runs[runs.length - 1]
@@ -319,7 +321,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     // a run can change the agent (a model Groq retired is replaced)
     if (done) { reloadThreads(); reloadAgents() }
   }), [reloadThread, reloadThreads, reloadAgents])
-  useEffect(() => { setPoll(live ? 3000 : undefined) }, [live])
+  useEffect(() => { setPoll(live || outbox ? 3000 : undefined) }, [live, outbox])
   // the reply being written, word by word
   const [streamed, setStreamed] = useState('')
   useEffect(() => {
@@ -337,8 +339,6 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const [err, setErr] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  // what you just sent, shown at once while the server catches up
-  const [outbox, setOutbox] = useState<{ text: string; files: string[]; after: number } | null>(null)
   const send = async (text: string, attach: { name: string; text: string }[] = []) => {
     if (!text.trim()) return
     setSending(true); setErr(null)
@@ -349,7 +349,12 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
       const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
       if (location.hash === to) thread.reload(); else location.hash = to
       threads.reload(); refreshHome()
-    } catch (e) { setErr((e as Error).message); setOutbox(null); setAsk(text); setFiles(attach) }
+    } catch (e) {
+      // it may have arrived even though the answer was lost: look before offering it again
+      const now = await api<{ runs: RunDetail[] }>(`/runs/${thread.data?.thread_id ?? 0}`).catch(() => null)
+      if (now?.runs.some((r) => r.id > (last?.id ?? 0) && askParts(r.ask).text === text)) { thread.reload(); threads.reload() }
+      else { setErr((e as Error).message); setOutbox(null); setAsk(text); setFiles(attach) }
+    }
     setSending(false)
   }
   // the real message has arrived: drop the stand-in

@@ -261,10 +261,10 @@ describe('memory and conversations', () => {
     const second = await startRun(d, 'zome', 'dome', 'Now write to it', 'ask', first)
     await execute(d, 'zome', second)
     const msgs = chats(net).at(-1)!.body.messages
-    expect(msgs.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
+    expect(msgs.map((m: any) => m.role)).toEqual(['system', 'user', 'system', 'assistant', 'user'])
     expect(msgs[1].content).toBe('Find a clinic in Ikoyi')
-    expect(msgs[2].content).toContain('Found one clinic: Ikoyi Clinic.')
-    expect(msgs[2].content).toContain('Found Ikoyi Clinic')
+    expect(msgs[2].content).toContain('Found Ikoyi Clinic') // what was done: a note apart from the answer
+    expect(msgs[3].content).toBe('Found one clinic: Ikoyi Clinic.')
     expect((await sql<any>('select thread_id from runs where id = $1', [second]))[0].thread_id).toBe(String(first))
   })
 
@@ -930,6 +930,45 @@ describe('web search and attached files', () => {
     expect(JSON.stringify(msgs)).not.toContain('B Clinic')
     expect(JSON.stringify(msgs)).toContain('(attached: list.csv)')
     expect((await c.req('POST', '/api/agents/block/runs', { ask: 'x', files: [{ name: 'big.csv', text: 'a'.repeat(12_001) }] })).status).toBe(400)
+  })
+})
+
+describe('emails to the team, and follow-ons', () => {
+  it('Ledger drafts an email to the team, sent on approval without the stop line', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'draft_team_email', args: { subject: 'Cover the ₦300 Kora shortfall from Bachs', body: 'Kora is ₦300 short. Move ₦300 from Bachs today.\n\nLedger' } }] }, { content: 'Drafted it for your approval.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'block', 'Email the team a recommendation', 'ask'))
+    const [ap] = await sql<any>(`select id, payload, title from approvals where kind = 'block'`)
+    expect(ap.title).toContain('Email to the team')
+    expect(ap.payload.to).toBe('bops@usezome.com')
+    expect((await c.req('POST', `/api/approvals/${ap.id}/approve`, {})).status).toBe(200)
+    const mail = net.sent().at(-1)
+    expect(mail.to).toEqual(expect.arrayContaining(['bops@usezome.com']))
+    expect(mail.text).not.toContain('reply "stop"')
+  })
+
+  it('"continue" carries on with the steps left last time instead of making a new plan', async () => {
+    const net = fakeNet({ plan: { goal: 'Check Kora', done_when: 'd', steps: ['Read the checks', 'Draft an email to the team'] }, model: [{ calls: [{ name: 'update_plan', args: { step: 1, status: 'done' } }] }, { content: 'Read them.' }, { content: 'Done.' }] })
+    const d = makeDeps(net)
+    const first = await startRun(d, 'zome', 'block', 'Check Kora and email the team', 'ask')
+    await execute(d, 'zome', first)
+    const plansBefore = net.calls.filter((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]')).length
+    const next = await startRun(d, 'zome', 'block', 'CONTINUE', 'ask', first)
+    await execute(d, 'zome', next)
+    const plansAfter = net.calls.filter((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]')).length
+    expect(plansAfter).toBe(plansBefore) // no new plan
+    const [r] = await sql<any>('select plan from runs where id = $1', [next])
+    expect(r.plan.steps.map((x: any) => x.text)).toEqual(['Draft an email to the team'])
+  })
+
+  it('a new task in a conversation is planned with what came before', async () => {
+    const net = fakeNet({ model: [{ content: 'Kora is ₦300 short.' }, { content: 'ok' }] })
+    const d = makeDeps(net)
+    const first = await startRun(d, 'zome', 'block', 'Anything open with Kora?', 'ask')
+    await execute(d, 'zome', first)
+    await execute(d, 'zome', await startRun(d, 'zome', 'block', 'Write that up for the team', 'ask', first))
+    const plan = net.calls.filter((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]')).at(-1)
+    expect(plan.body.messages[1].content).toContain('Kora is ₦300 short.')
   })
 })
 

@@ -37,8 +37,17 @@ export async function decide(d: Deps, ws: string, id: number, userId: number | n
 }
 
 async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
-  const p = a.payload as { contact_id: number; to: string; subject: string; body: string }
+  const p = a.payload as { contact_id: number | null; to: string; subject: string; body: string; internal?: boolean }
   const to = String(p.to).toLowerCase()
+  // to the team's own address: no stop line, no contact to update
+  if (p.internal) {
+    const team = [d.env.FORWARD_TO, ...d.env.ALLOWED_EMAILS.split(',')].map((x) => (x ?? '').trim().toLowerCase()).filter(Boolean)
+    if (!team.includes(to)) return { ok: false, error: `${to} is not the team's address, so this was not sent.` }
+    try {
+      await send(d, { from: d.env.FROM_ADDRESS, to, subject: p.subject, text: p.body.trim() })
+      return { ok: true }
+    } catch (e) { return { ok: false, error: (e as Error).message } }
+  }
   // sent without a person looking: only to an address with a known source,
   // still on the contact the draft was written for
   if (auto) {

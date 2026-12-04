@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
-import { startRun, advance, stopRun, withFiles, FILE_MAX } from './runner'
+import { startRun, advance, stopRun, withFiles, FILE_MAX, MAX_TURNS } from './runner'
 import { streamSSE } from 'hono/streaming'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
@@ -206,7 +206,7 @@ export function makeApi(w: Wiring) {
     if (!one) return c.json({ error: 'No such run.' }, 404)
     // the whole conversation this run belongs to
     const runs = await d.sql<Record<string, any>>(
-      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at, plan, review, rating, rating_note from runs where thread_id = $1 order by id`, [one.thread_id])
+      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at, plan, review, rating, rating_note, turns >= ${MAX_TURNS} as ran_out from runs where thread_id = $1 order by id`, [one.thread_id])
     for (const r of runs) {
       r.steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [r.id])
       r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error from approvals where run_id = $1 order by id`, [r.id])

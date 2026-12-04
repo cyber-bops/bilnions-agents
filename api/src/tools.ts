@@ -165,6 +165,27 @@ const draftEmail: Tool = {
   },
 }
 
+// An email to the team itself (a report, a recommendation, an alert): it goes
+// to the team's own address once approved, so it needs no contact.
+const draftTeamEmail: Tool = {
+  spec: fn('draft_team_email', "Draft an email to Zome's own team (a report, a recommendation or an alert). It goes to the team's address once the person approves it. Use it whenever you are asked to email, report or recommend something to the team.", {
+    subject: str('Subject line: specific, e.g. "Cover the ₦300 Kora shortfall from Bachs today"'),
+    body: str('Plain-text body: what you found, what you recommend and why, the figures, and what happens if nothing is done. Signed by your name.'),
+  }, ['subject', 'body']),
+  icon: 'mail', step: (a) => `Drafting an email to the team: ${String(a.subject ?? '').slice(0, 80)}`,
+  async run(c, a) {
+    const to = (c.d.env.FORWARD_TO || c.d.env.ALLOWED_EMAILS.split(',')[0] || '').trim().toLowerCase()
+    if (!to) return 'There is no team address set (FORWARD_TO), so this cannot be emailed. Give the recommendation in your answer instead.'
+    if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
+    const subject = String(a.subject ?? '').trim().slice(0, 200), body = String(a.body ?? '').trim().slice(0, 5000)
+    if (!subject || !body) return 'Write both a subject and a body.'
+    await c.d.sql(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'email', $4, $5, $6, $7)`,
+      [c.ws, c.runId, c.kind, `Email to the team: ${subject.slice(0, 80)}`, `${to} · ${subject.slice(0, 120)}`, JSON.stringify({ internal: true, contact_id: null, to, subject, body }), c.d.now()])
+    c.approvalsMade++
+    return `Drafted. The email to the team (${to}) is waiting for approval.`
+  },
+}
+
 const draftPost: Tool = {
   spec: fn('draft_post', 'Draft a social post. It is NOT published: it waits for the person to approve it.', {
     channel: { type: 'string', enum: ['X', 'LinkedIn', 'Instagram'] }, text: str('The post'),
@@ -341,8 +362,8 @@ const note: Tool = {
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
   dome: [searchPlaces, searchWeb, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, updatePlan, remember, note],
-  block: [zomeMoney, zomeMoneyChecks, zomeOverview, updatePlan, remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, updatePlan, remember, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, updatePlan, remember, note],
   capsule: [draftPost, searchWeb, readWebsite, updatePlan, remember, note],
 }
 

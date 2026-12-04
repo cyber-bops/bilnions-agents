@@ -7,12 +7,15 @@ import type { Kind } from './Bilnion'
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message) } }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; csv?: string } = {}): Promise<T> {
+  // a weak connection can leave a request hanging: give up after 30 seconds
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30_000)
   const r = await fetch(`/api${path}`, {
     method: opts.method ?? (opts.body !== undefined || opts.csv !== undefined ? 'POST' : 'GET'),
-    credentials: 'same-origin',
+    credentials: 'same-origin', signal: ctl.signal,
     headers: { 'content-type': opts.csv !== undefined ? 'text/csv' : 'application/json' },
     body: opts.csv ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
-  }).catch(() => { throw new ApiError(0, 'Could not reach the server. Check your connection.') })
+  }).catch(() => { throw new ApiError(0, ctl.signal.aborted ? 'The server did not answer in time. Check your connection.' : 'Could not reach the server. Check your connection.') })
+    .finally(() => clearTimeout(timer))
   const body = await r.json().catch(() => null)
   if (r.status === 401 && !path.startsWith('/auth')) signedOut()
   if (!r.ok) throw new ApiError(r.status, body?.error ?? `The server answered ${r.status}.`)
@@ -135,7 +138,7 @@ export type ThreadRow = { id: number; kind: Kind; trigger: string; ask: string; 
 export type Memory = { id: number; kind: Kind | null; text: string; run_id: number | null; created_at: string }
 export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
 export type Goal = { id: number; kind: Kind | null; title: string; metric: string; target: number; progress: number; due: string | null; done: boolean; current: number }
-export type RunDetail = RunRow & { plan: { goal: string; done_when: string; steps: PlanStep[] } | null; review: { verdict: string; notes: string[]; fixed: number } | null; rating: number | null; rating_note: string | null; answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
+export type RunDetail = RunRow & { plan: { goal: string; done_when: string; steps: PlanStep[] } | null; review: { verdict: string; notes: string[]; fixed: number } | null; rating: number | null; rating_note: string | null; ran_out?: boolean; answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
 export type Contact = { id: number; name: string | null; business: string; email: string | null; phone: string | null; area: string | null; website: string | null; stage: string; source: string; last_touch_at: string | null; created_at: string }
 export type Message = { id: number; direction: 'in' | 'out'; contact_id: number | null; business: string | null; from_addr: string; to_addr: string; subject: string; body: string; created_at: string }
 export type SkillRow = { id: number; kind: Kind | null; name: string; instructions: string }
