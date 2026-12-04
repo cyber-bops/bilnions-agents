@@ -152,7 +152,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
       <Palette places={places} open={palette} onClose={() => setPalette(false)} />
       <Toaster />
       <main className="main">
-        {screen.page === 'agent' && <AgentScreen kind={screen.kind} runId={screen.run} />}
+        {screen.page === 'agent' && <AgentScreen key={screen.kind} kind={screen.kind} runId={screen.run} />}
         {screen.page === 'home' && <Home />}
         {screen.page === 'inbox' && <Inbox />}
         {screen.page === 'mail' && <Mail />}

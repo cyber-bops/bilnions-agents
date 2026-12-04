@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
+import { api, useApi, driveRun, onRunTick, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
 import { ApprovalItem, Rich } from './Approval'
 import { toast } from './ui'
 
@@ -262,35 +262,24 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
 
   // the conversation on screen: the one in the address, else the latest
   const threads = useApi<ThreadRow[]>(`/runs?kind=${kind}&threads=1&limit=30`, 15_000)
-  const current = runId === 'new' ? null : runId ?? threads.data?.[0]?.id ?? null
+  const current = runId === 'new' ? null : runId ?? (threads.data?.[0]?.kind === kind ? threads.data[0].id : null)
   const [poll, setPoll] = useState<number | undefined>(undefined)
   const thread = useApi<{ thread_id: number; runs: RunDetail[] }>(current ? `/runs/${current}` : null, poll)
-  const runs = thread.data?.runs ?? []
+  const runs = (thread.data?.runs ?? []).filter((r) => r.kind === kind)
   const last = runs[runs.length - 1]
   const live = last?.status === 'running'
 
-  // Drive a running run one turn at a time. If this tab closes, the
-  // scheduler carries it on.
-  const driving = useRef<number | null>(null)
-  useEffect(() => {
-    if (!live || !last || driving.current === last.id) return
-    const id = last.id
-    driving.current = id
-    let stop = false
-    ;(async () => {
-      for (let i = 0; i < 60 && !stop; i++) {
-        const r = await api<{ status: string; wait?: number }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error', wait: 0 }))
-        thread.reload()
-        if (r.status !== 'running') break
-        // Groq asked us to wait: pause, then carry on
-        if (r.wait) await new Promise((res) => setTimeout(res, Math.min(r.wait!, 120) * 1000 + 300))
-      }
-      driving.current = null
-      // a run can change the agent (a model Groq retired is replaced)
-      threads.reload(); agents.reload(); refreshHome()
-    })()
-    return () => { stop = true }
-  }, [live, last?.id])
+  // Keep a running run going (it carries on if you open another agent, and the
+  // scheduler takes over if this tab closes); refresh when it moves.
+  useEffect(() => { if (live && last) driveRun(last.id) }, [live, last?.id])
+  const runIds = useRef<number[]>([])
+  runIds.current = runs.map((r) => r.id)
+  const { reload: reloadThread } = thread, { reload: reloadThreads } = threads, { reload: reloadAgents } = agents
+  useEffect(() => onRunTick((id, done) => {
+    if (runIds.current.includes(id)) reloadThread()
+    // a run can change the agent (a model Groq retired is replaced)
+    if (done) { reloadThreads(); reloadAgents() }
+  }), [reloadThread, reloadThreads, reloadAgents])
   useEffect(() => { setPoll(live ? 3000 : undefined) }, [live])
 
   const home = useHome()

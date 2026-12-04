@@ -68,6 +68,32 @@ export function useHome() {
 }
 export const needs = (h: Home | null, k: Kind) => (h?.attention[k]?.approvals ?? 0) + (h?.attention[k]?.failed ?? 0)
 
+// --- runs carry on in the background ---------------------------------------
+// A running run is advanced one turn at a time from here, not from a screen, so
+// it keeps going while you look at another agent. Screens listen for ticks.
+const drivingRuns = new Set<number>()
+const tickSubs = new Set<(id: number, done: boolean) => void>()
+export function onRunTick(f: (id: number, done: boolean) => void) { tickSubs.add(f); return () => { tickSubs.delete(f) } }
+export function driveRun(id: number) {
+  if (drivingRuns.has(id)) return
+  drivingRuns.add(id)
+  ;(async () => {
+    try {
+      for (let i = 0; i < 60; i++) {
+        const r = await api<{ status: string; wait?: number }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error', wait: 0 }))
+        if (r.status !== 'running') break
+        tickSubs.forEach((f) => f(id, false))
+        // Groq asked us to wait: pause, then carry on
+        if (r.wait) await new Promise((res) => setTimeout(res, Math.min(r.wait!, 120) * 1000 + 300))
+      }
+    } finally {
+      drivingRuns.delete(id)
+      tickSubs.forEach((f) => f(id, true))
+      refreshHome()
+    }
+  })()
+}
+
 // --- shapes ----------------------------------------------------------------
 export type AgentRow = { monthly_budget: number; used_this_month: number; kind: Kind; name: string; role: string; about: string; model: string; instructions: string; standing_task: string; schedule: string; daily_limit: number; approvals: boolean; enabled: boolean; last_scheduled_at: string | null }
 export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; thread_id?: number; status: 'running' | 'waiting' | 'done' | 'failed'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
