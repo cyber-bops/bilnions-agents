@@ -1,0 +1,78 @@
+import { readFileSync } from 'node:fs'
+import pg from 'pg'
+import type { Deps, Env, Sql } from '../src/env'
+import { makeApi } from '../src/api'
+
+// Tests run against a real local Postgres (DATABASE_URL_TEST, default below),
+// with the network replaced: Groq, Resend and Google Places answer from here.
+
+const DB_URL = process.env.DATABASE_URL_TEST ?? 'postgres://za:za@localhost:5432/zome_agents_test'
+export const pool = new pg.Pool({ connectionString: DB_URL, max: 4 })
+export const sql: Sql = async (text, params = []) => (await pool.query(text, params as any[])).rows
+
+export async function fresh() {
+  await pool.query('drop schema if exists public cascade; create schema public;')
+  await pool.query(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url).pathname, 'utf8') as string)
+}
+
+export const ENV: Env = {
+  DATABASE_URL: DB_URL, GROQ_API_KEY: 'test-groq', RESEND_API_KEY: 'test-resend', PLACES_API_KEY: 'test-places',
+  ALLOWED_EMAILS: 'bops@usezome.com', FROM_ADDRESS: 'Bops at Zome <bops@usezome.com>', REPLY_DOMAIN: 'reply.usezome.com',
+  FORWARD_TO: 'bops@usezome.com', LOGIN_FROM: 'Zome Agents <agents@usezome.com>', WORKSPACE: 'zome',
+}
+
+type Call = { url: string; body: any; headers: Record<string, string> }
+type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
+
+// A stand-in network. `model` is the script of turns Groq will answer with.
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean } = {}) {
+  const calls: Call[] = []
+  const model = [...(opts.model ?? [])]
+  let n = 0
+  const f = (async (input: any, init: any = {}) => {
+    const url = String(input)
+    const body = init.body ? JSON.parse(init.body) : null
+    calls.push({ url, body, headers: init.headers ?? {} })
+    const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
+    if (url.includes('api.groq.com')) {
+      const t = model.shift()
+      if (!t) return json({ error: { message: 'script ran out' } }, 500)
+      const tool_calls = t.calls?.map((c) => ({ id: `call_${++n}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }))
+      return json({ choices: [{ message: { role: 'assistant', content: t.content ?? null, tool_calls } }], usage: { prompt_tokens: 100, completion_tokens: 20 } })
+    }
+    if (url.includes('api.resend.com')) return opts.resendFails ? json({ message: 'domain not verified' }, 403) : json({ id: `re_${++n}` })
+    if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
+    return json({ error: 'unexpected host' }, 599)
+  }) as typeof fetch
+  return { fetch: f, calls, sent: () => calls.filter((c) => c.url.includes('resend')).map((c) => c.body) }
+}
+
+export function makeDeps(net = fakeNet(), now = () => new Date('2026-12-07T09:00:00Z'), env: Partial<Env> = {}): Deps {
+  return { env: { ...ENV, ...env }, sql, fetch: net.fetch, now }
+}
+
+// The API with work run inline, and a client that keeps the session cookie.
+export function client(d: Deps) {
+  const app = makeApi({ deps: () => d, later: async (_c, p) => { await p } })
+  let cookie = ''
+  const req = async (method: string, path: string, body?: unknown, raw = false) => {
+    const r = await app.request(path, {
+      method, headers: { 'content-type': raw ? 'text/csv' : 'application/json', cookie },
+      body: body === undefined ? undefined : raw ? String(body) : JSON.stringify(body),
+    }, ENV)
+    const set = r.headers.get('set-cookie')
+    if (set) cookie = set.split(';')[0]
+    return { status: r.status, body: (await r.json().catch(() => null)) as any }
+  }
+  return { req, get cookie() { return cookie } }
+}
+
+// Sign in through the real flow: read the code out of the email that was "sent".
+export async function signIn(d: Deps, net: ReturnType<typeof fakeNet>) {
+  const c = client(d)
+  await c.req('POST', '/api/auth/code', { email: 'bops@usezome.com' })
+  const code = /(\d{6})/.exec(net.sent().at(-1).subject)![1]
+  const r = await c.req('POST', '/api/auth/verify', { email: 'bops@usezome.com', code })
+  if (r.status !== 200) throw new Error('sign-in failed')
+  return c
+}

@@ -1,0 +1,22 @@
+name = "zome-agents-api"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# The API answers on the dashboard's own domain, so the session cookie is
+# first-party. Cloudflare Pages serves everything else on agents.usezome.com.
+routes = [{ pattern = "agents.usezome.com/api/*", zone_name = "usezome.com" }]
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+ALLOWED_EMAILS = "bops@usezome.com"
+FROM_ADDRESS = "Bops at Zome <bops@usezome.com>"
+REPLY_DOMAIN = "reply.usezome.com"
+FORWARD_TO = "bops@usezome.com"
+LOGIN_FROM = "Zome Agents <agents@usezome.com>"
+WORKSPACE = "zome"
+
+# Secrets (set with `npx wrangler secret put NAME`, never written here):
+#   DATABASE_URL, GROQ_API_KEY, RESEND_API_KEY, PLACES_API_KEY

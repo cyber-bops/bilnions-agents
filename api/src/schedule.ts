@@ -1,0 +1,72 @@
+import type { Deps } from './env'
+import { lagos, LAGOS_OFFSET_MIN } from './util'
+import { startRun, execute } from './runner'
+
+// Schedules are the presets the dashboard offers, read in Lagos time:
+//   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
+// The cron fires every 15 minutes; a schedule is due once its slot today has
+// passed, it has not run since that slot, and the slot is under an hour old
+// (so a missed hour is skipped rather than run late).
+
+const DAYS = ['sundays', 'mondays', 'tuesdays', 'wednesdays', 'thursdays', 'fridays', 'saturdays']
+const WINDOW_MIN = 60
+
+export type Plan = { days: number[]; hour: number; minute: number } | null
+
+export function parseSchedule(s: string): Plan {
+  const m = /^(every day|weekdays|(?:sun|mon|tues|wednes|thurs|fri|satur)days) at (\d{1,2}):(\d{2})$/i.exec(s.trim())
+  if (!m) return null
+  const hour = Number(m[2]), minute = Number(m[3])
+  if (hour > 23 || minute > 59) return null
+  const w = m[1].toLowerCase()
+  const days = w === 'every day' ? [0, 1, 2, 3, 4, 5, 6] : w === 'weekdays' ? [1, 2, 3, 4, 5] : [DAYS.indexOf(w)]
+  return { days, hour, minute }
+}
+
+// The UTC instant of today's slot, if today is a scheduled day.
+function slotToday(p: NonNullable<Plan>, now: Date): Date | null {
+  const l = lagos(now)
+  if (!p.days.includes(l.day)) return null
+  const local = Date.UTC(Number(l.date.slice(0, 4)), Number(l.date.slice(5, 7)) - 1, Number(l.date.slice(8, 10)), p.hour, p.minute)
+  return new Date(local - LAGOS_OFFSET_MIN * 60_000)
+}
+
+export function isDue(schedule: string, now: Date, last: Date | null): boolean {
+  const p = parseSchedule(schedule)
+  if (!p) return false
+  const slot = slotToday(p, now)
+  if (!slot) return false
+  const age = (now.getTime() - slot.getTime()) / 60_000
+  if (age < 0 || age >= WINDOW_MIN) return false
+  return !last || last.getTime() < slot.getTime()
+}
+
+// Agents whose turn it is. Each is claimed (last_scheduled_at set) before it
+// runs, so an overlapping cron cannot start it twice.
+export async function runDueAgents(d: Deps, ws: string): Promise<number[]> {
+  const now = d.now()
+  const agents = await d.sql<{ kind: string; schedule: string; standing_task: string; last_scheduled_at: Date | null }>(
+    `select kind, schedule, standing_task, last_scheduled_at from agents where workspace_id = $1 and enabled and standing_task <> ''`, [ws])
+  const started: number[] = []
+  for (const a of agents) {
+    const last = a.last_scheduled_at ? new Date(a.last_scheduled_at) : null
+    if (!isDue(a.schedule, now, last)) continue
+    const claimed = await d.sql(`update agents set last_scheduled_at = $3 where workspace_id = $1 and kind = $2 and last_scheduled_at is not distinct from $4 returning kind`,
+      [ws, a.kind, now, last])
+    if (!claimed.length) continue
+    const id = await startRun(d, ws, a.kind, a.standing_task, 'schedule')
+    started.push(id)
+    await execute(d, ws, id)
+  }
+  return started
+}
+
+// A run still "running" after 15 minutes lost its worker; say so.
+export async function failStuckRuns(d: Deps, ws: string): Promise<number> {
+  const cutoff = new Date(d.now().getTime() - 15 * 60_000)
+  const rows = await d.sql<{ id: number }>(
+    `update runs set status = 'failed', error = 'The run stopped before it finished', finished_at = $3
+       where workspace_id = $1 and status = 'running' and started_at < $2 returning id`, [ws, cutoff, d.now()])
+  for (const r of rows) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run stopped before it finished', 'failed')`, [r.id])
+  return rows.length
+}

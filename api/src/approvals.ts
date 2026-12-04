@@ -1,0 +1,68 @@
+import type { Deps } from './env'
+import { send } from './mailer'
+
+// What happens when the person decides on a draft. An approved email is
+// recorded first and then sent, with a reply address that brings the answer
+// back to this thread. An approved post is marked ready to publish by hand.
+
+type Approval = { id: number; run_id: number | null; kind: string; type: string; status: string; payload: any }
+
+export type Decision = { ok: true; status: string } | { ok: false; error: string }
+
+const STOP_LINE = 'If you would rather not hear from us again, reply "stop" and we will not write again.'
+
+export async function decide(d: Deps, ws: string, id: number, userId: number | null, approve: boolean): Promise<Decision> {
+  // claim it, so two clicks cannot send twice
+  const [a] = await d.sql<Approval>(
+    `update approvals set status = 'sending', decided_by = $3, decided_at = $4
+       where workspace_id = $1 and id = $2 and status = 'pending' returning id, run_id, kind, type, status, payload`,
+    [ws, id, userId, d.now()])
+  if (!a) return { ok: false, error: 'This draft was already decided, or does not exist.' }
+
+  let status = 'declined'
+  let error: string | null = null
+  if (approve && a.type === 'email') {
+    const r = await sendEmail(d, ws, a)
+    status = r.ok ? 'approved' : 'failed'
+    error = r.ok ? null : r.error
+  } else if (approve) {
+    status = 'approved'
+  }
+  await d.sql(`update approvals set status = $2, error = $3 where id = $1`, [a.id, status, error])
+  if (a.run_id) await settleRun(d, a.run_id)
+  return status === 'failed' ? { ok: false, error: error ?? 'Sending failed' } : { ok: true, status }
+}
+
+async function sendEmail(d: Deps, ws: string, a: Approval): Promise<{ ok: true } | { ok: false; error: string }> {
+  const p = a.payload as { contact_id: number; to: string; subject: string; body: string }
+  const to = String(p.to).toLowerCase()
+  const [dnc] = await d.sql(`select 1 from do_not_contact where workspace_id = $1 and email = $2`, [ws, to])
+  if (dnc) return { ok: false, error: `${to} asked not to be contacted.` }
+
+  const body = `${p.body.trim()}\n\n${STOP_LINE}`
+  const [m] = await d.sql<{ id: number }>(
+    `insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body)
+     values ($1, 'outreach', 'out', $2, $3, $4, $5, $6) returning id`,
+    [ws, p.contact_id, d.env.FROM_ADDRESS, to, p.subject, body])
+  const replyTo = `replies+${m.id}@${d.env.REPLY_DOMAIN}`
+  try {
+    const providerId = await send(d, {
+      from: d.env.FROM_ADDRESS, to, subject: p.subject, text: body, replyTo,
+      headers: { 'List-Unsubscribe': `<mailto:${replyTo}?subject=stop>` },
+    })
+    await d.sql(`update messages set provider_id = $2 where id = $1`, [m.id, providerId])
+    await d.sql(`update contacts set stage = case when stage = 'New' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, p.contact_id, d.now()])
+    return { ok: true }
+  } catch (e) {
+    await d.sql(`delete from messages where id = $1`, [m.id])
+    return { ok: false, error: (e as Error).message }
+  }
+}
+
+// A run waiting on approvals is done once none are left pending.
+async function settleRun(d: Deps, runId: number) {
+  const [left] = await d.sql<{ n: string }>(`select count(*) n from approvals where run_id = $1 and status in ('pending', 'sending')`, [runId])
+  if (Number(left.n) > 0) return
+  await d.sql(`update runs set status = 'done' where id = $1 and status = 'waiting'`, [runId])
+  await d.sql(`update steps set state = 'done', text = 'Approvals decided' where run_id = $1 and state = 'waiting'`, [runId])
+}

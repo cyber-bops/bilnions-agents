@@ -1,0 +1,392 @@
+import { describe, it, expect, beforeEach, afterAll } from 'vitest'
+import { fresh, pool, sql, fakeNet, makeDeps, client, signIn } from './helpers'
+import { startRun, execute } from '../src/runner'
+import { receive } from '../src/inbound'
+import { isDue, parseSchedule, runDueAgents, failStuckRuns } from '../src/schedule'
+import { runDueBriefings, writeBriefing } from '../src/briefing'
+import { contactsFromCsv } from '../src/csv'
+
+beforeEach(fresh)
+afterAll(() => pool.end())
+
+const addContact = async (business: string, email: string | null) =>
+  Number((await sql<{ id: number }>(`insert into contacts (workspace_id, business, email) values ('zome', $1, $2) returning id`, [business, email]))[0].id)
+
+describe('sign-in', () => {
+  it('signs in with the emailed code and keeps a session', async () => {
+    const net = fakeNet(), d = makeDeps(net)
+    const c = await signIn(d, net)
+    expect(c.cookie).toMatch(/^za_session=/)
+    expect((await c.req('GET', '/api/me')).body.email).toBe('bops@usezome.com')
+    // codes and tokens are stored only as hashes
+    const [s] = await sql<{ token_hash: string }>('select token_hash from sessions')
+    expect(c.cookie).not.toContain(s.token_hash)
+  })
+
+  it('refuses the API without a session', async () => {
+    const c = client(makeDeps())
+    expect((await c.req('GET', '/api/agents')).status).toBe(401)
+  })
+
+  it('sends no code to an address that is not allowed, but answers the same', async () => {
+    const net = fakeNet(), c = client(makeDeps(net))
+    const r = await c.req('POST', '/api/auth/code', { email: 'stranger@example.com' })
+    expect(r.status).toBe(200)
+    expect(net.sent()).toHaveLength(0)
+  })
+
+  it('locks a code after five wrong tries', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = client(d)
+    await c.req('POST', '/api/auth/code', { email: 'bops@usezome.com' })
+    const code = /(\d{6})/.exec(net.sent()[0].subject)![1]
+    const wrong = code === '000000' ? '111111' : '000000'
+    for (let i = 0; i < 5; i++) expect((await c.req('POST', '/api/auth/verify', { email: 'bops@usezome.com', code: wrong })).status).toBe(401)
+    expect((await c.req('POST', '/api/auth/verify', { email: 'bops@usezome.com', code })).status).toBe(401)
+  })
+
+  it('refuses an expired code', async () => {
+    const net = fakeNet()
+    let t = new Date('2026-12-07T09:00:00Z')
+    const d = makeDeps(net, () => t), c = client(d)
+    await c.req('POST', '/api/auth/code', { email: 'bops@usezome.com' })
+    const code = /(\d{6})/.exec(net.sent()[0].subject)![1]
+    t = new Date('2026-12-07T09:11:00Z')
+    expect((await c.req('POST', '/api/auth/verify', { email: 'bops@usezome.com', code })).status).toBe(401)
+  })
+
+  it('ends access when the address is removed from the allowed list', async () => {
+    const net = fakeNet(), d = makeDeps(net)
+    const c = await signIn(d, net)
+    d.env.ALLOWED_EMAILS = 'someone@usezome.com'
+    expect((await c.req('GET', '/api/me')).status).toBe(401)
+  })
+})
+
+describe('a run', () => {
+  it('searches, saves, drafts an email and waits for approval', async () => {
+    const net = fakeNet({
+      places: [{ id: 'p1', displayName: { text: 'Lekki Care Clinic' }, formattedAddress: 'Lekki, Lagos', websiteUri: 'https://lekkicare.example' }],
+      model: [
+        { calls: [{ name: 'search_places', args: { query: 'clinics in Lekki' } }] },
+        { calls: [{ name: 'save_contact', args: { business: 'Lekki Care Clinic', email: 'hello@lekkicare.example', place_id: 'p1' } }] },
+        { calls: [{ name: 'draft_email', args: { contact_id: 1, subject: 'HMO claims, paid faster', body: 'Hello,\n\nShort note.\n\nBops, Zome' } }] },
+        { content: 'Found 1 clinic and drafted 1 email.\n**Next:** approve it.' },
+      ],
+    })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'Find clinics in Lekki', 'ask')
+    await execute(d, 'zome', id)
+    const [run] = await sql<any>('select * from runs where id = $1', [id])
+    expect(run.status).toBe('waiting')
+    expect(run.tokens_in).toBe(400)
+    const steps = await sql<any>('select text, state from steps where run_id = $1 order by id', [id])
+    expect(steps.map((s) => s.text)).toEqual([
+      'Searching Google Places for clinics in Lekki', 'Saving Lekki Care Clinic as a contact', 'Drafting an email for your approval', 'Waiting for your approval (1 item)',
+    ])
+    expect(net.sent()).toHaveLength(0) // nothing leaves without approval
+    // the second search marks the clinic as already a contact
+    const groqBody = net.calls.filter((c) => c.url.includes('groq'))[1].body
+    expect(groqBody.messages.at(-1).content).toContain('"already_a_contact":false')
+  })
+
+  it('fails plainly when the model is not connected', async () => {
+    const d = makeDeps(fakeNet(), undefined, { GROQ_API_KEY: undefined })
+    const id = await startRun(d, 'zome', 'dome', 'anything', 'ask')
+    await execute(d, 'zome', id)
+    const [run] = await sql<any>('select status, error from runs where id = $1', [id])
+    expect(run.status).toBe('failed')
+    expect(run.error).toContain('GROQ_API_KEY')
+  })
+
+  it('stops after eight turns without an answer', async () => {
+    const net = fakeNet({ model: Array.from({ length: 9 }, () => ({ calls: [{ name: 'note', args: { text: 'thinking' } }] })) })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'block', 'reconcile', 'ask')
+    await execute(d, 'zome', id)
+    const [run] = await sql<any>('select status, error from runs where id = $1', [id])
+    expect(run.status).toBe('failed')
+    expect(run.error).toMatch(/8 turns/)
+  })
+
+  it('will not draft to a contact on the do-not-contact list, without an email, or twice', async () => {
+    const a = await addContact('Stop Clinic', 'stop@x.example')
+    const b = await addContact('No Email Clinic', null)
+    const c = await addContact('Twice Clinic', 'twice@x.example')
+    await sql(`insert into do_not_contact (workspace_id, email, reason) values ('zome', 'stop@x.example', 'test')`)
+    const draft = (id: number) => ({ name: 'draft_email', args: { contact_id: id, subject: 's', body: 'b' } })
+    const net = fakeNet({ model: [{ calls: [draft(a), draft(b), draft(c), draft(c)] }, { content: 'done' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
+    await execute(d, 'zome', id)
+    const tools = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[0]).toContain('asked not to be contacted')
+    expect(tools[1]).toContain('no email address')
+    expect(tools[2]).toContain('Drafted')
+    expect(tools[3]).toContain('already an email')
+    expect((await sql('select * from approvals'))).toHaveLength(1)
+  })
+
+  it('keeps to the daily draft limit', async () => {
+    await sql(`update agents set daily_limit = 1 where kind = 'capsule'`)
+    const post = { name: 'draft_post', args: { channel: 'X', text: 'Save for care.' } }
+    const net = fakeNet({ model: [{ calls: [post, post] }, { content: 'done' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'capsule', 'posts', 'ask')
+    await execute(d, 'zome', id)
+    expect(await sql('select * from approvals')).toHaveLength(1)
+  })
+
+  it('sends at once when approvals are switched off', async () => {
+    await sql(`update agents set approvals = false where kind = 'dome'`)
+    const ct = await addContact('Auto Clinic', 'auto@x.example')
+    const net = fakeNet({ model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Hi', body: 'Hello' } }] }, { content: 'done' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
+    await execute(d, 'zome', id)
+    expect(net.sent()).toHaveLength(1)
+    expect((await sql<any>('select status from runs where id = $1', [id]))[0].status).toBe('done')
+  })
+})
+
+describe('approvals', () => {
+  async function waitingEmail(net: ReturnType<typeof fakeNet>) {
+    const ct = await addContact('Ikoyi Clinic', 'Desk@Ikoyi.example')
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
+    await sql(`insert into approvals (workspace_id, run_id, kind, type, title, payload) values ('zome', $1, 'dome', 'email', 'Email to Ikoyi Clinic', $2)`,
+      [id, JSON.stringify({ contact_id: ct, to: 'desk@ikoyi.example', subject: 'Hello', body: 'Short note.\n\nBops, Zome' })])
+    await sql(`update runs set status = 'waiting' where id = $1`, [id])
+    return { d, ct, runId: id, approvalId: Number((await sql<any>('select id from approvals'))[0].id) }
+  }
+
+  it('sends an approved email with a reply address, marks the contact and closes the run', async () => {
+    const net = fakeNet()
+    const { d, ct, runId, approvalId } = await waitingEmail(net)
+    const c = await signIn(d, net)
+    const r = await c.req('POST', `/api/approvals/${approvalId}/approve`)
+    expect(r.status).toBe(200)
+    const mail = net.sent().at(-1)
+    const [msg] = await sql<any>(`select id, provider_id from messages where direction = 'out'`)
+    expect(mail.to).toEqual(['desk@ikoyi.example'])
+    expect(mail.reply_to).toBe(`replies+${msg.id}@reply.usezome.com`)
+    expect(mail.headers['List-Unsubscribe']).toContain('subject=stop')
+    expect(mail.text).toContain('reply "stop"')
+    expect(msg.provider_id).toMatch(/^re_/)
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Contacted')
+    expect((await sql<any>('select status from runs where id = $1', [runId]))[0].status).toBe('done')
+    // a second click does nothing
+    expect((await c.req('POST', `/api/approvals/${approvalId}/approve`)).status).toBe(409)
+    expect(net.sent().filter((m) => m.to[0] === 'desk@ikoyi.example')).toHaveLength(1)
+  })
+
+  it('sends the edited version when the draft is changed before approval', async () => {
+    const net = fakeNet()
+    const { d, approvalId } = await waitingEmail(net)
+    const c = await signIn(d, net)
+    await c.req('POST', `/api/approvals/${approvalId}/approve`, { subject: 'Edited subject' })
+    expect(net.sent().at(-1).subject).toBe('Edited subject')
+  })
+
+  it('marks the approval failed, and keeps no message, when sending fails', async () => {
+    const net = fakeNet()
+    const { d, approvalId } = await waitingEmail(net)
+    const c = await signIn(d, net)
+    const bad = fakeNet({ resendFails: true })
+    d.fetch = bad.fetch
+    const r = await c.req('POST', `/api/approvals/${approvalId}/approve`)
+    expect(r.status).toBe(409)
+    expect(r.body.error).toContain('domain not verified')
+    expect((await sql<any>('select status from approvals'))[0].status).toBe('failed')
+    expect(await sql(`select * from messages where direction = 'out'`)).toHaveLength(0)
+  })
+
+  it('declines without sending', async () => {
+    const net = fakeNet()
+    const { d, approvalId } = await waitingEmail(net)
+    const c = await signIn(d, net)
+    const before = net.sent().length
+    expect((await c.req('POST', `/api/approvals/${approvalId}/decline`)).body.status).toBe('declined')
+    expect(net.sent()).toHaveLength(before)
+  })
+
+  it('will not send to someone who asked to stop after the draft was made', async () => {
+    const net = fakeNet()
+    const { d, approvalId } = await waitingEmail(net)
+    await sql(`insert into do_not_contact (workspace_id, email, reason) values ('zome', 'desk@ikoyi.example', 'test')`)
+    const c = await signIn(d, net)
+    const before = net.sent().length
+    expect((await c.req('POST', `/api/approvals/${approvalId}/approve`)).status).toBe(409)
+    expect(net.sent()).toHaveLength(before)
+  })
+})
+
+describe('replies', () => {
+  const raw = (from: string, subject: string, text: string) =>
+    `From: ${from}\r\nTo: replies+1@reply.usezome.com\r\nSubject: ${subject}\r\nContent-Type: text/plain\r\n\r\n${text}\r\n`
+
+  async function sentTo(email: string) {
+    const ct = await addContact('Reply Clinic', email)
+    await sql(`insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body) values ('zome', 'outreach', 'out', $1, 'bops@usezome.com', $2, 'Hello', 'x')`, [ct, email])
+    return ct
+  }
+
+  it('stores a reply on the thread and moves the contact to Replied', async () => {
+    const ct = await sentTo('dr@reply.example')
+    const r = await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('Dr Ade <dr@reply.example>', 'Re: Hello', 'Yes, tell me more.\r\n\r\nOn Mon, Bops wrote:\r\n> Hello'))
+    expect(r.kind).toBe('reply')
+    const [m] = await sql<any>(`select body, reply_to_id from messages where direction = 'in'`)
+    expect(m.body).toBe('Yes, tell me more.')
+    expect(Number(m.reply_to_id)).toBe(1)
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+  })
+
+  it('puts a "stop" reply on the do-not-contact list and cancels pending drafts', async () => {
+    const ct = await sentTo('no@reply.example')
+    await sql(`insert into approvals (workspace_id, kind, type, title, payload) values ('zome', 'dome', 'email', 't', $1)`, [JSON.stringify({ contact_id: ct, to: 'no@reply.example', subject: 's', body: 'b' })])
+    const r = await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('no@reply.example', 'Re: Hello', 'STOP please'))
+    expect(r.kind).toBe('stop')
+    expect(await sql(`select * from do_not_contact where email = 'no@reply.example'`)).toHaveLength(1)
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Not interested')
+    expect((await sql<any>('select status from approvals'))[0].status).toBe('declined')
+  })
+
+  it('keeps a contact signed up when they reply again', async () => {
+    const ct = await sentTo('yes@reply.example')
+    await sql(`update contacts set stage = 'Signed up' where id = $1`, [ct])
+    await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('yes@reply.example', 'Re: Hello', 'Thanks!'))
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Signed up')
+  })
+
+  it('stores a reply to an unknown thread without touching contacts', async () => {
+    const r = await receive(makeDeps(), 'zome', 'replies+999@reply.usezome.com', raw('x@y.example', 'Hi', 'Hello'))
+    expect(r.kind).toBe('unknown')
+  })
+})
+
+describe('schedules', () => {
+  // 2026-12-07 is a Monday. Lagos is UTC+1.
+  const at = (iso: string) => new Date(iso)
+
+  it('reads the presets', () => {
+    expect(parseSchedule('Weekdays at 08:30')).toEqual({ days: [1, 2, 3, 4, 5], hour: 8, minute: 30 })
+    expect(parseSchedule('Mondays at 10:00')).toEqual({ days: [1], hour: 10, minute: 0 })
+    expect(parseSchedule('Every day at 07:00')?.days).toHaveLength(7)
+    expect(parseSchedule('Only when I ask')).toBeNull()
+    expect(parseSchedule('Weekdays at 25:00')).toBeNull()
+  })
+
+  it('is due within the hour after the slot, once', () => {
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T07:29:00Z'), null)).toBe(false) // 08:29 Lagos
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T07:30:00Z'), null)).toBe(true)
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T08:29:00Z'), null)).toBe(true)
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T08:30:00Z'), null)).toBe(false) // an hour late: skipped
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T07:45:00Z'), at('2026-12-07T07:30:00Z'))).toBe(false) // already ran
+    expect(isDue('Weekdays at 08:30', at('2026-12-07T07:45:00Z'), at('2026-12-04T07:30:00Z'))).toBe(true) // ran last Friday
+    expect(isDue('Weekdays at 08:30', at('2026-12-05T07:45:00Z'), null)).toBe(false) // Saturday
+    expect(isDue('Mondays at 00:15', at('2026-12-06T23:30:00Z'), null)).toBe(true) // Sunday 23:30 UTC is Monday 00:30 Lagos
+  })
+
+  it('starts a due agent once, even if the cron fires twice', async () => {
+    const net = fakeNet({ model: [{ content: 'Drafted nothing today.' }, { content: 'again' }] })
+    const d = makeDeps(net, () => at('2026-12-07T07:31:00Z'))
+    expect(await runDueAgents(d, 'zome')).toHaveLength(1) // Scout, weekdays 08:30
+    expect(await runDueAgents(d, 'zome')).toHaveLength(0)
+    const [run] = await sql<any>('select kind, trigger, status from runs')
+    expect(run).toEqual({ kind: 'dome', trigger: 'schedule', status: 'done' })
+  })
+
+  it('does not start a disabled agent or one with no standing task', async () => {
+    await sql(`update agents set enabled = false where kind = 'dome'`)
+    await sql(`update agents set schedule = 'Every day at 08:30' where kind = 'bean'`)
+    const d = makeDeps(fakeNet(), () => at('2026-12-07T07:31:00Z'))
+    expect(await runDueAgents(d, 'zome')).toHaveLength(0)
+  })
+
+  it('fails a run that has been running for over 15 minutes', async () => {
+    const d = makeDeps()
+    await sql(`insert into runs (workspace_id, kind, trigger, ask, model, started_at) values ('zome', 'dome', 'ask', 'x', 'm', '2026-12-07T08:40:00Z')`)
+    expect(await failStuckRuns(d, 'zome')).toBe(1)
+  })
+})
+
+describe('briefings', () => {
+  it('counts yesterday and emails it once, at 07:30 on weekdays', async () => {
+    const ct = await addContact('Brief Clinic', 'b@x.example')
+    await sql(`insert into runs (workspace_id, kind, trigger, ask, model, status, started_at) values ('zome', 'dome', 'ask', 'x', 'm', 'done', '2026-12-06T10:00:00Z'), ('zome', 'dome', 'ask', 'y', 'm', 'failed', '2026-12-06T11:00:00Z')`)
+    await sql(`insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body, created_at) values ('zome', 'outreach', 'in', $1, 'b@x.example', 'r', 'Re: Hello', 'yes', '2026-12-06T12:00:00Z')`, [ct])
+    await sql(`insert into approvals (workspace_id, kind, type, title, payload) values ('zome', 'capsule', 'post', 't', '{}')`)
+    const net = fakeNet()
+    const d = makeDeps(net, () => new Date('2026-12-07T06:35:00Z')) // Monday 07:35 Lagos
+    expect(await runDueBriefings(d, 'zome')).toEqual(['daily'])
+    expect(await runDueBriefings(d, 'zome')).toEqual([])
+    const body = net.sent()[0].text
+    expect(body).toContain('Yesterday (2026-12-06)')
+    expect(body).toContain('Scout: 2 runs, 1 failed')
+    expect(body).toContain('Reply from Brief Clinic: Re: Hello')
+    expect(body).toContain('1 draft needs your approval')
+  })
+
+  it('writes the weekly briefing on Monday at 08:00', async () => {
+    const d = makeDeps(fakeNet(), () => new Date('2026-12-07T07:05:00Z')) // 08:05 Lagos: the daily one is still in its hour
+    expect(await runDueBriefings(d, 'zome')).toEqual(['daily', 'weekly'])
+    expect(await writeBriefing(d, 'zome', 'weekly')).toContain('The week of 2026-11-30 to 2026-12-06')
+  })
+})
+
+describe('the API', () => {
+  it('validates agent settings', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    expect((await c.req('PATCH', '/api/agents/dome', { model: 'gpt-9' })).status).toBe(400)
+    expect((await c.req('PATCH', '/api/agents/dome', { schedule: 'Sometimes' })).status).toBe(400)
+    expect((await c.req('PATCH', '/api/agents/dome', { daily_limit: -1 })).status).toBe(400)
+    const r = await c.req('PATCH', '/api/agents/dome', { schedule: 'Every day at 07:00', daily_limit: 25 })
+    expect(r.body.schedule).toBe('Every day at 07:00')
+  })
+
+  it('runs an agent from the composer and shows the run', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'note', args: { text: 'Checked the list' } }] }, { content: 'All clear.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/block/runs', { ask: 'Anything odd this week?' })
+    expect(r.status).toBe(202)
+    const run = (await c.req('GET', `/api/runs/${r.body.id}`)).body
+    expect(run.status).toBe('done')
+    expect(run.answer).toBe('All clear.')
+    expect(run.steps[0].text).toBe('Checked the list')
+    expect((await c.req('POST', '/api/agents/block/runs', { ask: '' })).status).toBe(400)
+  })
+
+  it('imports contacts from CSV, skipping ones already saved', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    await addContact('Old Clinic', 'old@x.example')
+    const csv = 'Business,Email,Area\n"Ade, Sons Clinic",ade@x.example,Yaba\nOld Clinic,OLD@x.example,Ikeja\nNo Mail Clinic,,Surulere\n'
+    const r = await c.req('POST', '/api/contacts/import', csv, true)
+    expect(r.body).toEqual({ added: 2, skipped: 1 })
+    const list = (await c.req('GET', '/api/contacts?q=sons')).body
+    expect(list[0].business).toBe('Ade, Sons Clinic')
+  })
+
+  it('reports usage and home counts', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    await sql(`insert into runs (workspace_id, kind, trigger, ask, model, status, tokens_in, tokens_out, started_at) values ('zome', 'capsule', 'ask', 'x', 'm', 'done', 1000, 200, '2026-12-07T08:00:00Z')`)
+    await sql(`insert into approvals (workspace_id, kind, type, title, payload) values ('zome', 'capsule', 'post', 't', '{}')`)
+    const u = (await c.req('GET', '/api/usage')).body
+    expect(u.byAgent).toEqual([{ kind: 'capsule', runs: 1, failed: 0, tokens_in: 1000, tokens_out: 200 }])
+    const h = (await c.req('GET', '/api/home')).body
+    expect(h.stats.waiting).toBe(1)
+    expect(h.stats.runsToday).toBe(1)
+    expect(h.attention.capsule.approvals).toBe(1)
+  })
+
+  it('says which connectors are set, never the keys', async () => {
+    const net = fakeNet(), d = makeDeps(net, undefined, { PLACES_API_KEY: undefined }), c = await signIn(d, net)
+    const r = (await c.req('GET', '/api/connectors')).body
+    expect(r.find((x: any) => x.id === 'places').connected).toBe(false)
+    expect(JSON.stringify(r)).not.toContain('test-groq')
+  })
+})
+
+describe('csv', () => {
+  it('needs a business column', () => {
+    expect(contactsFromCsv('email\na@b.c').error).toBeTruthy()
+  })
+})
