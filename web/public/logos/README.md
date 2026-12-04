@@ -9,6 +9,6 @@ bachs.svg is Bachs's mark, redrawn from the image the owner sent.
 
 groq.svg is Groq's mark, redrawn from the image the owner sent.
 
-Placeholder, a lettered tile: linkedin. Replace each with
+linkedin.svg is LinkedIn's mark, redrawn from the image the owner sent. Replace each with
 the official logo from the company's brand page (same file name, SVG, square).
 Each brand's guidelines apply to its mark.
