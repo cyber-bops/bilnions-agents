@@ -731,3 +731,19 @@ describe('mail you write yourself', () => {
     expect(await sql(`select * from messages where mailbox = 'manual'`)).toHaveLength(0)
   })
 })
+
+describe('marketing skills', () => {
+  it('installs once per agent and reaches that agent only', async () => {
+    const { readFileSync } = await import('node:fs')
+    await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
+    const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
+    expect(rows.map((r) => `${r.kind}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:Social posts', 'dome:Cold email', 'dome:Prospecting'])
+    expect(rows.every((r) => r.n <= 4000)).toBe(true)
+    const net = fakeNet({ model: [{ content: 'ok' }] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'capsule', 'posts', 'ask'))
+    const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
+    expect(sys).toContain('Skill "Social posts"')
+    expect(sys).not.toContain('Skill "Cold email"')
+  })
+})
