@@ -486,12 +486,11 @@ export function Skills() {
 // through the browser.
 const HOW: Record<string, { id: string; how: string }> = {
   'Email (usezome.com)': { id: 'email', how: 'npx wrangler secret put RESEND_API_KEY' },
-  OpenStreetMap: { id: 'places', how: 'Free, no key. Map data © OpenStreetMap contributors.' },
+  OpenStreetMap: { id: 'places', how: '© OpenStreetMap contributors' },
   'Zome partners': { id: 'partners', how: 'npx wrangler secret put ZOME_API_KEY' },
   'Zome ledger': { id: 'ledger', how: 'npx wrangler secret put ZOME_API_KEY' },
-  Bachs: { id: 'bachs', how: 'Read through Zome: needs ZOME_API_KEY' }, Kora: { id: 'kora', how: 'Read through Zome: needs ZOME_API_KEY' },
-  X: { id: 'x', how: 'Coming next: posts are copied by hand for now' }, LinkedIn: { id: 'linkedin', how: 'Coming next: posts are copied by hand for now' },
-  Instagram: { id: 'instagram', how: 'Coming next: posts are copied by hand for now' }, Analytics: { id: 'analytics', how: 'Coming next' },
+  Bachs: { id: 'bachs', how: 'npx wrangler secret put ZOME_API_KEY' }, Kora: { id: 'kora', how: 'npx wrangler secret put ZOME_API_KEY' },
+  X: { id: 'x', how: '' }, LinkedIn: { id: 'linkedin', how: '' }, Instagram: { id: 'instagram', how: '' }, Analytics: { id: 'analytics', how: '' },
 }
 
 export function Connectors() {
@@ -500,13 +499,12 @@ export function Connectors() {
   BILNIONS.forEach((b) => CONFIG[b.kind].connectors.forEach((c) => { const e = all.get(c.name) ?? { c, by: [] }; e.by.push(b.kind); all.set(c.name, e) }))
   const groq = q.data?.find((c) => c.id === 'groq')
   return (
-    <Page title="Connectors" desc="The apps and accounts the agents work with. Keys are kept as Cloudflare secrets and never reach the browser.">
+    <Page title="Connectors">
       {q.error && <p className="err" role="alert">{q.error}</p>}
       <div className="grid3">
         <div className="tile conn">
           <div className="tile-top"><span className="cdot logo" style={{ width: 36, height: 36 }}><img src="/logos/groq.svg" alt="" /></span><span className={`tag ${groq?.connected ? 'approved' : 'off'}`}>{groq ? (groq.connected ? 'Connected' : 'Not connected') : '…'}</span></div>
           <b>Groq</b>
-          <span className="used">The models every agent thinks with</span>
           {groq && !groq.connected && <code className="how">npx wrangler secret put GROQ_API_KEY</code>}
         </div>
         {[...all.values()].map(({ c, by }) => {
@@ -515,8 +513,8 @@ export function Connectors() {
             <div key={c.name} className="tile conn">
               <div className="tile-top"><Dot c={c} size={36} /><span className={`tag ${on ? 'approved' : 'off'}`}>{q.data ? (on ? 'Connected' : 'Not connected') : '…'}</span></div>
               <b>{c.name}</b>
-              <span className="used">{by.map((k) => <Bilnion key={k} agent={agent(k)} size={16} mood="calm" look={{ x: 0, y: 0 }} />)}Used by {by.map((k) => agent(k).name).join(', ')}</span>
-              {q.data && h && (!on || h.id === 'places') && (h.how.startsWith('npx') ? <code className="how">{h.how}</code> : <span className="mute small">{h.how}</span>)}
+              <span className="used">{by.map((k) => <Bilnion key={k} agent={agent(k)} size={16} mood="calm" look={{ x: 0, y: 0 }} />)}{by.map((k) => agent(k).name).join(', ')}</span>
+              {q.data && h?.how && (!on || h.id === 'places') && (h.how.startsWith('npx') ? <code className="how">{h.how}</code> : <span className="mute small">{h.how}</span>)}
             </div>
           )
         })}
