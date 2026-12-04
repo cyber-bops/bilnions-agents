@@ -55,19 +55,24 @@ Who can sign in is set in `ALLOWED_EMAILS` in `api/wrangler.toml`
 route `agents.usezome.com/api/*` is more specific, so it answers `/api`, and
 the sign-in cookie stays first-party.
 
-## 5. Replies (Cloudflare Email Routing)
+## 5. Replies (Resend receiving)
 
-1. Open usezome.com → Email → Email Routing. Add the subdomain
-   `reply.usezome.com`; Cloudflare adds its MX records. This does not affect
-   mail to `@usezome.com`.
-2. Under Destination addresses, add and verify `bops@usezome.com`.
-3. Add a routing rule for `reply.usezome.com`: catch-all → **Send to a
-   Worker** → `zome-agents-api`.
+Replies come in through Resend on the subdomain `reply.usezome.com`. Mail to
+@usezome.com itself stays with its current host. Do not turn on Cloudflare
+Email Routing for usezome.com: it would replace the domain's MX records.
 
-Each outreach email's Reply-To is `replies+<id>@reply.usezome.com`. A reply is
-stored against its thread, the contact moves to Replied, and a copy is
-forwarded to `bops@usezome.com`. A "stop" reply puts the sender on the
-do-not-contact list.
+1. In Resend, go to Domains → Add domain → `reply.usezome.com`, and turn
+   **Receiving** on. Add the MX record it shows (host `reply`) in Cloudflare
+   DNS, set to DNS only. That record only covers reply.usezome.com.
+2. In Resend, go to Webhooks → Add endpoint:
+   `https://agents.usezome.com/api/inbound/resend`, event `email.received`.
+   Copy its signing secret (`whsec_…`).
+3. `npx wrangler secret put RESEND_WEBHOOK_SECRET` and paste it.
+
+Each outreach email's Reply-To is `replies+<id>@reply.usezome.com`. Bilnions
+checks the signature, fetches the text from Resend, files the reply against
+its thread (the contact moves to Replied; a "stop" goes on the do-not-contact
+list), and sends a copy to `bops@usezome.com`.
 
 ## Check it works
 

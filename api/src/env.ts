@@ -4,6 +4,8 @@ export type Env = {
   GROQ_API_KEY?: string
   RESEND_API_KEY?: string
   PLACES_API_KEY?: string
+  // signing secret of the Resend webhook that delivers replies (whsec_…)
+  RESEND_WEBHOOK_SECRET?: string
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string
   // outreach sends from here; replies come back to replies+<id>@REPLY_DOMAIN

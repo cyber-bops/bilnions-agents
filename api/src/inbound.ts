@@ -27,9 +27,15 @@ export function freshText(text: string): string {
 
 export async function receive(d: Deps, ws: string, to: string, raw: ArrayBuffer | string): Promise<Inbound> {
   const mail = await PostalMime.parse(raw)
-  const from = (mail.from?.address ?? '').toLowerCase()
-  const subject = mail.subject ?? '(no subject)'
-  const text = freshText(mail.text ?? '')
+  return file(d, ws, { to, from: mail.from?.address ?? '', subject: mail.subject ?? '', text: mail.text ?? '' })
+}
+
+// File one reply, however it arrived (Cloudflare Email Routing or Resend).
+export async function file(d: Deps, ws: string, mail: { to: string; from: string; subject: string; text: string }): Promise<Inbound> {
+  const to = mail.to
+  const from = mail.from.toLowerCase()
+  const subject = mail.subject || '(no subject)'
+  const text = freshText(mail.text)
   const tid = threadId(to)
   const [orig] = tid
     ? await d.sql<{ id: number; contact_id: number | null }>(`select id, contact_id from messages where workspace_id = $1 and id = $2 and direction = 'out'`, [ws, tid])

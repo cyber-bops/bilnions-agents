@@ -511,3 +511,55 @@ describe('csv', () => {
     expect(contactsFromCsv('email\na@b.c').error).toBeTruthy()
   })
 })
+
+describe('replies through Resend', () => {
+  const SECRET = 'whsec_' + Buffer.from('a-test-signing-key-of-some-length').toString('base64')
+  async function sign(body: string, ts: number, id = 'msg_1') {
+    const key = await crypto.subtle.importKey('raw', Buffer.from(SECRET.slice(6), 'base64'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${id}.${ts}.${body}`))).toString('base64')
+    return { 'svix-id': id, 'svix-timestamp': String(ts), 'svix-signature': `v1,${sig}` }
+  }
+  async function post(d: any, body: string, headers: Record<string, string>) {
+    const { makeApi } = await import('../src/api')
+    const app = makeApi({ deps: () => d, later: async () => {} })
+    const r = await app.request('/api/inbound/resend', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body }, d.env)
+    return { status: r.status, body: await r.json() as any }
+  }
+  const now = new Date('2026-12-07T09:00:00Z'), ts = now.getTime() / 1000
+
+  it('files a signed reply, fetches its text, and forwards a copy', async () => {
+    const ct = await addContact('Resend Clinic', 'dr@resend.example')
+    await sql(`insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body) values ('zome', 'outreach', 'out', $1, 'bops@usezome.com', 'dr@resend.example', 'Hello', 'x')`, [ct])
+    const net = fakeNet()
+    const base = net.fetch
+    const fetch = (async (u: any, i: any) => String(u).includes('/emails/receiving/em_1')
+      ? new Response(JSON.stringify({ text: 'Yes please, call me.\n\nOn Mon, Bops wrote:\n> Hello' }), { headers: { 'content-type': 'application/json' } })
+      : base(u, i)) as typeof globalThis.fetch
+    const d = { ...makeDeps(net, () => now, { RESEND_WEBHOOK_SECRET: SECRET }), fetch }
+    const body = JSON.stringify({ type: 'email.received', data: { email_id: 'em_1', from: 'Dr Ade <dr@resend.example>', to: ['replies+1@reply.usezome.com'], subject: 'Re: Hello' } })
+    const r = await post(d, body, await sign(body, ts))
+    expect(r.status).toBe(200)
+    expect(r.body.result.kind).toBe('reply')
+    expect((await sql<any>(`select body from messages where direction = 'in'`))[0].body).toBe('Yes please, call me.')
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+    const fwd = net.sent().at(-1)
+    expect(fwd.to).toEqual(['bops@usezome.com'])
+    expect(fwd.reply_to).toBe('dr@resend.example')
+  })
+
+  it('refuses an unsigned, wrongly signed or stale event', async () => {
+    const d = makeDeps(fakeNet(), () => now, { RESEND_WEBHOOK_SECRET: SECRET })
+    const body = JSON.stringify({ type: 'email.received', data: { to: ['replies+1@reply.usezome.com'], from: 'x@y.z', subject: 'stop' } })
+    expect((await post(d, body, {})).status).toBe(401)
+    const good = await sign(body, ts)
+    expect((await post(d, body.replace('stop', 'STOP'), good)).status).toBe(401) // body changed after signing
+    expect((await post(d, body, await sign(body, ts - 600))).status).toBe(401) // ten minutes old
+    expect(await sql('select * from messages')).toHaveLength(0)
+  })
+
+  it('ignores other events', async () => {
+    const d = makeDeps(fakeNet(), () => now, { RESEND_WEBHOOK_SECRET: SECRET })
+    const body = JSON.stringify({ type: 'email.delivered', data: {} })
+    expect((await post(d, body, await sign(body, ts))).body.result).toBe('ignored')
+  })
+})

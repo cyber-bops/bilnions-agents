@@ -7,6 +7,7 @@ import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
 import { EMAIL_RE } from './util'
+import { verifySvix, handleResendEvent } from './resend-inbound'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
 
@@ -47,6 +48,17 @@ export function makeApi(w: Wiring) {
     await endSession(c.get('d'), getCookie(c, COOKIE))
     deleteCookie(c, COOKIE, { path: '/' })
     return c.json({ ok: true })
+  })
+
+  // replies delivered by Resend: signed, no session
+  app.post('/inbound/resend', async (c) => {
+    const d = c.get('d'), raw = await c.req.text()
+    const ok = await verifySvix(d.env.RESEND_WEBHOOK_SECRET ?? '', {
+      id: c.req.header('svix-id'), timestamp: c.req.header('svix-timestamp'), signature: c.req.header('svix-signature'),
+    }, raw, d.now())
+    if (!ok) return c.json({ error: 'Not signed by Resend.' }, 401)
+    const r = await handleResendEvent(d, d.env.WORKSPACE, raw)
+    return c.json({ ok: r.status === 200, result: r.result ?? null }, r.status as 200 | 400)
   })
 
   // everything below needs a session
@@ -268,6 +280,7 @@ export function makeApi(w: Wiring) {
     return c.json([
       { id: 'groq', name: 'Groq (models)', connected: !!e.GROQ_API_KEY },
       { id: 'email', name: 'Email (usezome.com)', connected: !!e.RESEND_API_KEY },
+      { id: 'replies', name: 'Replies (reply.usezome.com)', connected: !!e.RESEND_WEBHOOK_SECRET },
       { id: 'places', name: 'Google Places', connected: !!e.PLACES_API_KEY },
       { id: 'partners', name: 'Zome partners', connected: false },
       { id: 'ledger', name: 'Zome ledger', connected: false },
