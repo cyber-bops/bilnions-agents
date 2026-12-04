@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, driveRun, onRunTick, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
-import { ApprovalItem, Rich } from './Approval'
+import { api, useApi, driveRun, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
+import { ApprovalItem } from './Approval'
+import { Md, plain } from './Md'
 import { toast } from './ui'
 
 export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
@@ -188,41 +189,77 @@ function Rating({ r, onChange }: { r: RunDetail; onChange: () => void }) {
   )
 }
 
-function RunView({ r, a, modelOf, live, onChange, onContinue, onRetry }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void; onContinue?: () => void; onRetry?: () => void }) {
-  const pending = r.approvals.filter((x) => x.status === 'pending').length
+// What the person typed, and the files they attached (sent after a marker).
+function askParts(ask: string) {
+  const [text, ...rest] = ask.split('\n\n<<file ')
+  return { text, files: rest.map((r) => r.slice(0, r.indexOf('>>'))) }
+}
+
+async function copy(text: string) {
+  try { await navigator.clipboard.writeText(text); toast('Copied') } catch { toast('Could not copy', 'err') }
+}
+
+// The agent's working: while it runs, the plan and the latest steps; once it
+// is done, one line you can open, like "Worked through 6 steps · 41s".
+function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: number }) {
+  const [open, setOpen] = useState(false)
   const plan = r.plan
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
-  const left = plan ? plan.steps.length - doneN : 0
+  const steps = r.steps.filter((st) => !st.text.startsWith('Plan step '))
+  const waiting = steps.filter((st) => st.state === 'waiting')
+  const planCard = plan && (
+    <div className="plan-card">
+      <div className="plan-head"><b>Plan</b><span className="mute small">{plan.goal}</span><span className="plan-n">{doneN}/{plan.steps.length}</span></div>
+      <div className="plan-bar"><i style={{ width: `${(doneN / plan.steps.length) * 100}%` }} /></div>
+      <ol className="plan-steps">
+        {plan.steps.map((st, i) => <li key={i} className={st.status}><Icon name={STEP_ICON[st.status]} /><span>{st.text}{st.note && <em> · {st.note}</em>}</span></li>)}
+      </ol>
+    </div>
+  )
+  const list = (items: typeof steps) => (
+    <ol className="steps">
+      {items.map((st, i) => <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>)}
+      {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
+    </ol>
+  )
+  if (live) return <>{planCard}{list(steps.slice(-3))}</>
+  if (!steps.length && !plan) return null
+  return (
+    <div className={`work${open ? ' open' : ''}`}>
+      <button className="work-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Icon name="check" />
+        <span>Worked through {steps.length} {steps.length === 1 ? 'step' : 'steps'}{plan ? ` · plan ${doneN}/${plan.steps.length}` : ''}{r.finished_at ? ` · ${took(r.started_at, r.finished_at)}` : ''}</span>
+        <Icon name="caret" className={`caret${open ? '' : ' shut'}`} />
+      </button>
+      {open ? <div className="work-body">{planCard}{list(steps)}</div> : waiting.length > 0 && list(waiting)}
+    </div>
+  )
+}
+
+function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, onRetry, onEdit }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; streamed: string; last: boolean; onChange: () => void; onContinue?: () => void; onRetry?: () => void; onEdit?: (text: string) => void }) {
+  const pending = r.approvals.filter((x) => x.status === 'pending').length
+  const left = r.plan ? r.plan.steps.length - r.plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length : 0
   const [why, setWhy] = useState(false)
+  const ask = askParts(r.ask)
+  const answer = r.answer ?? (live ? streamed : '')
   return (
     <div className="run">
-      <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span></div>
-      <p className="ask">{r.ask}</p>
+      <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span>
+        {last && onEdit && !live && r.trigger === 'ask' && <button className="btn ghost icon tiny ask-edit" onClick={() => onEdit(ask.text)} aria-label="Edit and send again" title="Edit and send again"><Icon name="edit" /></button>}
+      </div>
+      <div className="ask">
+        <p>{ask.text}</p>
+        {ask.files.length > 0 && <div className="file-chips">{ask.files.map((f) => <span key={f} className="file-chip"><Icon name="file" />{f}</span>)}</div>}
+      </div>
       <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
-      {plan && (
-        <div className="plan-card">
-          <div className="plan-head"><b>Plan</b><span className="mute small">{plan.goal}</span><span className="plan-n">{doneN}/{plan.steps.length}</span></div>
-          <div className="plan-bar"><i style={{ width: `${(doneN / plan.steps.length) * 100}%` }} /></div>
-          <ol className="plan-steps">
-            {plan.steps.map((st, i) => (
-              <li key={i} className={st.status}><Icon name={STEP_ICON[st.status]} /><span>{st.text}{st.note && <em> · {st.note}</em>}</span></li>
-            ))}
-          </ol>
-        </div>
-      )}
-      <ol className="steps">
-        {r.steps.filter((st) => !st.text.startsWith('Plan step ')).map((st, i) => (
-          <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>
-        ))}
-        {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
-      </ol>
-      {r.status === 'failed' && (
+      <Work r={r} live={live} pending={pending} />
+      {(r.status === 'failed' || r.status === 'stopped') && (
         <div className="failed-box" role="alert">
-          <p className="err">This run stopped: {r.error}</p>
-          {onRetry && <button className="btn primary" onClick={onRetry}><Icon name="arrow" />Try again</button>}
+          <p className={r.status === 'failed' ? 'err' : 'mute'}>{r.status === 'stopped' ? 'You stopped this run.' : `This run stopped: ${r.error}`}</p>
+          {onRetry && <button className="btn primary" onClick={onRetry}><Icon name="redo" />Try again</button>}
         </div>
       )}
-      {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
+      {answer && <div className="answer"><Md text={answer} caret={live} /></div>}
       {r.review && (
         <div className={`review-chip ${r.review.verdict}`}>
           <button onClick={() => setWhy(!why)} aria-expanded={why}><Icon name="check" />{r.review.fixed ? `Checked and fixed ${r.review.fixed} ${r.review.fixed === 1 ? 'draft' : 'drafts'} before you saw ${r.review.fixed === 1 ? 'it' : 'them'}` : 'Checked: no problems found'}{r.review.notes.length > 0 && <Icon name="caret" className={`caret${why ? '' : ' shut'}`} />}</button>
@@ -237,8 +274,10 @@ function RunView({ r, a, modelOf, live, onChange, onContinue, onRetry }: { r: Ru
       )}
       {!live && r.status !== 'running' && (
         <div className="run-foot">
-          {onContinue && left > 0 && r.status !== 'failed' && <button className="btn" onClick={onContinue}><Icon name="arrow" />Continue the plan ({left} left)</button>}
+          {r.answer && <button className="btn ghost icon" onClick={() => copy(plain(r.answer!))} aria-label="Copy answer" title="Copy"><Icon name="copy" /></button>}
+          {last && onRetry && r.status !== 'failed' && r.status !== 'stopped' && <button className="btn ghost icon" onClick={onRetry} aria-label="Regenerate" title="Ask again"><Icon name="redo" /></button>}
           <Rating r={r} onChange={onChange} />
+          {onContinue && left > 0 && r.status !== 'failed' && r.status !== 'stopped' && <button className="btn foot-continue" onClick={onContinue}><Icon name="arrow" />Continue the plan ({left} left)</button>}
         </div>
       )}
     </div>
@@ -281,18 +320,29 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     if (done) { reloadThreads(); reloadAgents() }
   }), [reloadThread, reloadThreads, reloadAgents])
   useEffect(() => { setPoll(live ? 3000 : undefined) }, [live])
+  // the reply being written, word by word
+  const [streamed, setStreamed] = useState('')
+  useEffect(() => {
+    if (!last) return
+    setStreamed(runText(last.id))
+    const id = last.id
+    return onRunText((rid, t) => { if (rid === id) setStreamed(t) })
+  }, [last?.id])
 
   const home = useHome()
   const need = needs(home, kind)
   const [ask, setAsk] = useState('')
+  const [files, setFiles] = useState<{ name: string; text: string }[]>([])
   const [sending, setSending] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const send = async (text: string) => {
+  const input = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
+  const send = async (text: string, attach: { name: string; text: string }[] = []) => {
     if (!text.trim()) return
     setSending(true); setErr(null)
     try {
-      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text, thread: thread.data?.thread_id ?? null } })
-      setAsk('')
+      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text, files: attach, thread: thread.data?.thread_id ?? null } })
+      setAsk(''); setFiles([])
       const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
       if (location.hash === to) thread.reload(); else location.hash = to
       threads.reload(); refreshHome()
@@ -300,8 +350,29 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     setSending(false)
   }
 
+  // text files only (CSV, TXT, Markdown, JSON), small enough for the model
+  const attach = async (list: FileList | null) => {
+    setErr(null)
+    for (const f of Array.from(list ?? []).slice(0, 3 - files.length)) {
+      if (!/\.(csv|txt|md|json|tsv)$/i.test(f.name) && !f.type.startsWith('text/')) { setErr(`${f.name}: only text files (CSV, TXT, Markdown) can be attached for now.`); continue }
+      const text = await f.text()
+      if (text.length > 12_000) { setErr(`${f.name} is too long for the agent to read in one go. Attach a shorter part, or import contacts from the Contacts page.`); continue }
+      setFiles((x) => [...x, { name: f.name, text }])
+    }
+    if (picker.current) picker.current.value = ''
+  }
+  const stop = async () => {
+    if (!last) return
+    try { await api(`/runs/${last.id}/stop`, { body: {} }); toast('Stopped') } catch (e) { toast((e as Error).message, 'err') }
+    thread.reload(); refreshHome()
+  }
+  // the box grows with what you type, up to a limit
+  const grow = (el: HTMLTextAreaElement) => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 180)}px` }
+  useEffect(() => { if (input.current) grow(input.current) }, [ask])
+  const edit = (text: string) => { setAsk(text); setTimeout(() => { input.current?.focus(); input.current?.setSelectionRange(text.length, text.length) }, 0) }
+
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs.length, last?.steps.length, last?.status])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs.length, last?.steps.length, last?.status, Math.floor(streamed.length / 200)])
 
   const [mood, setMood] = useState<Mood>('happy')
   useEffect(() => {
@@ -355,15 +426,26 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           </div>
         )}
 
-        {runs.map((r, i) => <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} onChange={() => { thread.reload(); refreshHome() }}
-          onContinue={i === runs.length - 1 ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
-          onRetry={i === runs.length - 1 ? () => send(r.ask) : undefined} />)}
+        {runs.map((r, i) => {
+          const isLast = i === runs.length - 1
+          return <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} streamed={isLast ? streamed : ''} last={isLast} onChange={() => { thread.reload(); refreshHome() }}
+            onContinue={isLast ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
+            onRetry={isLast ? () => send(askParts(r.ask).text) : undefined} onEdit={isLast ? edit : undefined} />
+        })}
         <div ref={end} className="thread-end" />
 
-        <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask) }}>
-          <input value={ask} onChange={(e) => setAsk(e.target.value)} aria-label={`Message ${a.name}`} disabled={sending || live}
-            placeholder={live ? `${a.name} is working…` : fresh ? `Ask ${a.name} to do something…` : `Reply to ${a.name}…`} />
-          <button disabled={sending || live || !ask.trim()} aria-label="Send"><Icon name="up" /></button>
+        <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!live) send(ask, files) }}>
+          {files.length > 0 && <div className="file-chips in-composer">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" />{f.name}<button type="button" onClick={() => setFiles((x) => x.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}><Icon name="x" /></button></span>)}</div>}
+          <div className="composer-row">
+            <input ref={picker} type="file" accept=".csv,.txt,.md,.json,.tsv,text/*" multiple hidden onChange={(e) => attach(e.target.files)} />
+            <button type="button" className="attach" onClick={() => picker.current?.click()} disabled={live || files.length >= 3} aria-label="Attach a file" title="Attach a text or CSV file"><Icon name="clip" /></button>
+            <textarea ref={input} rows={1} value={ask} onChange={(e) => { setAsk(e.target.value); grow(e.target) }} aria-label={`Message ${a.name}`} disabled={sending}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!live) send(ask, files) } }}
+              placeholder={live ? `${a.name} is working… you can type your next message` : fresh ? `Ask ${a.name} to do something…` : `Reply to ${a.name}…`} />
+            {live
+              ? <button type="button" className="send stop" onClick={stop} aria-label="Stop" title="Stop"><Icon name="stop" /></button>
+              : <button className="send" disabled={sending || !ask.trim()} aria-label="Send"><Icon name="up" /></button>}
+          </div>
         </form>
         {(err || saveErr) && <p className="err composer-err" role="alert">{err ?? saveErr}</p>}
         </div>

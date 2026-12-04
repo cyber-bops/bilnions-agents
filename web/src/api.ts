@@ -74,13 +74,46 @@ export const needs = (h: Home | null, k: Kind) => (h?.attention[k]?.approvals ??
 const drivingRuns = new Set<number>()
 const tickSubs = new Set<(id: number, done: boolean) => void>()
 export function onRunTick(f: (id: number, done: boolean) => void) { tickSubs.add(f); return () => { tickSubs.delete(f) } }
+// the words of the reply being written right now, per run
+const liveText = new Map<number, string>()
+const textSubs = new Set<(id: number, text: string) => void>()
+export function onRunText(f: (id: number, text: string) => void) { textSubs.add(f); return () => { textSubs.delete(f) } }
+export const runText = (id: number) => liveText.get(id) ?? ''
+const setText = (id: number, t: string) => { liveText.set(id, t); textSubs.forEach((f) => f(id, t)) }
+
+// One turn, streamed: the reply's words arrive as server-sent events.
+async function turn(id: number): Promise<{ status: string; wait?: number }> {
+  const r = await fetch(`/api/runs/${id}/advance?stream=1`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' })
+  if (r.status === 401) { signedOut(); return { status: 'error' } }
+  if (!r.ok || !r.body || !(r.headers.get('content-type') ?? '').includes('event-stream')) return r.json().catch(() => ({ status: 'error' }))
+  const reader = r.body.getReader(), dec = new TextDecoder()
+  let buf = '', text = '', done: { status: string; wait?: number } = { status: 'error' }
+  setText(id, '')
+  for (;;) {
+    const { value, done: end } = await reader.read()
+    if (end) break
+    buf += dec.decode(value, { stream: true })
+    let cut
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, cut); buf = buf.slice(cut + 2)
+      const ev = /^event: (\w+)/m.exec(chunk)?.[1], data = /^data: (.*)$/m.exec(chunk)?.[1]
+      if (!ev || data === undefined) continue
+      try {
+        if (ev === 'text') { text += JSON.parse(data); setText(id, text) }
+        if (ev === 'done') done = JSON.parse(data)
+      } catch { /* a broken event: skip it */ }
+    }
+  }
+  return done
+}
+
 export function driveRun(id: number) {
   if (drivingRuns.has(id)) return
   drivingRuns.add(id)
   ;(async () => {
     try {
       for (let i = 0; i < 60; i++) {
-        const r = await api<{ status: string; wait?: number }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error', wait: 0 }))
+        const r = await turn(id).catch(() => ({ status: 'error', wait: 0 }))
         if (r.status !== 'running') break
         tickSubs.forEach((f) => f(id, false))
         // Groq asked us to wait: pause, then carry on
@@ -96,7 +129,7 @@ export function driveRun(id: number) {
 
 // --- shapes ----------------------------------------------------------------
 export type AgentRow = { monthly_budget: number; used_this_month: number; kind: Kind; name: string; role: string; about: string; model: string; instructions: string; standing_task: string; schedule: string; daily_limit: number; approvals: boolean; enabled: boolean; last_scheduled_at: string | null }
-export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; thread_id?: number; status: 'running' | 'waiting' | 'done' | 'failed'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
+export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; thread_id?: number; status: 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
 export type Approval = { id: number; run_id: number | null; kind: Kind; type: 'email' | 'post'; title: string; detail: string; payload: any; status: string; error: string | null; created_at?: string }
 export type ThreadRow = { id: number; kind: Kind; trigger: string; ask: string; status: RunRow['status']; started_at: string; last_at: string; n: number }
 export type Memory = { id: number; kind: Kind | null; text: string; run_id: number | null; created_at: string }

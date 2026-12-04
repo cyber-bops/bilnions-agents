@@ -1,5 +1,10 @@
 // Line icons used across the app (24 × 24, drawn with currentColor).
 const P: Record<string, JSX.Element> = {
+  copy: <><rect x="8.5" y="8.5" width="11" height="11" rx="2" /><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5" /></>,
+  edit: <><path d="M4.5 19.5h4l10-10a2.1 2.1 0 0 0-3-3l-10 10z" /><path d="m13.5 8.5 3 3" /></>,
+  redo: <><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M19.5 4.5v4h-4" /></>,
+  stop: <rect x="7" y="7" width="10" height="10" rx="2" />,
+  clip: <path d="M19 11.5 12.3 18.2a4.5 4.5 0 0 1-6.4-6.4l7.1-7.1a3 3 0 0 1 4.2 4.2l-7 7a1.5 1.5 0 0 1-2.1-2.1l6.4-6.4" />,
   search: <><circle cx="11" cy="11" r="6" /><path d="m20 20-4.2-4.2" /></>,
   mail: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="m4 7 8 6 8-6" /></>,
   chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
