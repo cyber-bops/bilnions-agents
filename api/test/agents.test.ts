@@ -858,6 +858,46 @@ describe('world-class runs', () => {
   })
 })
 
+describe('streaming, stopping and the map mirrors', () => {
+  it('streams the answer as it is written, tool calls included', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'note', args: { text: 'Checked the list' } }] }, { content: 'All clear: nothing odd this week.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/block/runs', { ask: 'Anything odd?' })
+    const t1 = (await c.req('POST', `/api/runs/${r.body.id}/advance?stream=1`)).text
+    expect(t1).toContain('event: done')
+    expect(t1).toContain('"status":"running"')
+    const steps = (await c.req('GET', `/api/runs/${r.body.id}`)).body.runs[0].steps.map((x: any) => x.text)
+    expect(steps.some((x: string) => x.includes('Checked the list'))).toBe(true) // the split tool call was put back together
+    const t2 = (await c.req('POST', `/api/runs/${r.body.id}/advance?stream=1`)).text
+    const text = [...t2.matchAll(/event: text\ndata: (.*)/g)].map((m) => JSON.parse(m[1])).join('')
+    expect(text).toBe('All clear: nothing odd this week.')
+    expect(t2).toContain('"status":"done"')
+    expect((await c.req('GET', `/api/runs/${r.body.id}`)).body.runs[0].answer).toBe('All clear: nothing odd this week.')
+  })
+
+  it('stops a run, and a turn already in flight cannot reopen it', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'note', args: { text: 'x' } }] }, { content: 'Done.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/block/runs', { ask: 'Go' })
+    expect((await c.req('POST', `/api/runs/${r.body.id}/stop`)).body.status).toBe('stopped')
+    expect((await c.req('POST', `/api/runs/${r.body.id}/stop`)).status).toBe(409)
+    expect((await c.req('POST', `/api/runs/${r.body.id}/advance`)).body.status).toBe('stopped')
+    const run = (await c.req('GET', `/api/runs/${r.body.id}`)).body.runs[0]
+    expect(run.status).toBe('stopped')
+    expect(run.steps.at(-1).text).toBe('Stopped by you')
+  })
+
+  it('falls back to a mirror when the main map server is down', async () => {
+    const net = fakeNet({ overpassDown: true, osm: { bbox: ['6.4', '6.5', '3.4', '3.6'], elements: [{ type: 'node', id: 1, tags: { name: 'Lekki Clinic', amenity: 'clinic' } }] }, model: [{ calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Lekki, Lagos' } }] }, { content: 'Found one.' }] })
+    const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
+    const id = await startRun(d, 'zome', 'dome', 'Find clinics in Lekki', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool')
+    expect(tool.content).toContain('Lekki Clinic')
+    expect(net.calls.some((x: any) => x.url.includes('private.coffee'))).toBe(true)
+  })
+})
+
 describe('a tool call that does not fit', () => {
   it('tells the model what was wrong and carries on', async () => {
     const net = fakeNet({ badCall: 1, model: [{ content: 'There are 12 businesses.' }] })

@@ -29,7 +29,15 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     'Nothing you draft is sent until the person approves it. Write emails short, warm and specific, in plain English.',
     'When the person tells you a lasting preference or decision, or you learn something that will matter in later runs, use the remember tool.',
     'How to work: follow your plan and mark each step with update_plan as you go. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
-    'Finish with a short answer: one line saying what you found or did, then a few lines starting with a bold label like **Who:**, **What I did:** or **Next:**.',
+    [
+      'How to write your answer: the person is running a business, not reading code. Write like a sharp colleague giving an update.',
+      '- Start with one plain sentence saying what you found or did.',
+      '- Then short sections or bullet points. Use **bold** for labels and the key facts, and *italics* to stress a word or a short phrase (a caveat, a deadline, what matters most). Use a Markdown table when you compare several things (businesses, amounts, dates).',
+      '- Never mention tool names, function names, parameters, error codes or JSON. Say "I searched OpenStreetMap", not search_places. Say "the map service was down", not 521/522.',
+      '- No backticks, no code formatting, no quote marks around ordinary words, no slashes between options. Keep italics to a few words, never whole paragraphs.',
+      '- Amounts in naira with the ₦ sign and commas. Dates like 4 Dec.',
+      '- End with what happens next, in one or two lines.',
+    ].join('\n'),
     notConnected(a.kind, d.env),
     a.instructions ? `The person's standing instructions: ${a.instructions}` : '',
     ...skills.map((s) => `Skill "${s.name}": ${s.instructions}`),
@@ -88,14 +96,22 @@ Write a short plan for the task as JSON: {"goal": "...", "done_when": "what fini
 Never write tool names, arguments, code, quotes of emails or placeholders like [Name]. Do not draft any content in the plan. No step that needs a tool you do not have. A simple question needs one or two steps.`
 
 const REVIEW_SYS = `[[review]] You check an agent's work before a person sees it. Be strict and specific.
-Check: every fact, name, email and number is supported by the tool results (no inventions); drafts follow the skills and instructions given; no draft goes to someone already contacted or who asked to stop; writing is specific, short and human with no AI tells; the answer says honestly what was and was not done.
+Check: every fact, name, email and number is supported by the tool results (no inventions); drafts follow the skills and instructions given; no draft goes to someone already contacted or who asked to stop; writing is specific, short and human with no AI tells; the answer says honestly what was and was not done, reads like a plain business update (no tool names, error codes, JSON, backticks or quote marks around ordinary words) and uses Markdown bullets or a table where it helps.
 Reply as JSON: {"verdict": "pass" or "fixed", "notes": ["what you found or fixed, one line each"], "answer": "the answer, rewritten only if it needed fixing, else empty", "drafts": [{"id": 0, "subject": "", "body": "", "text": ""}]}
 Only include drafts you changed, with their id; keep each fix minimal and never add facts that are not in the tool results.`
 
 type RunState = { id: number; kind: string; ask: string; status: string; thread_id: number; messages: Msg[] | null; turns: number; approvals_made: number; tokens_in: number; tokens_out: number; plan: Plan | null }
 
+// The person pressed Stop. Whatever turn is in flight finishes, but cannot
+// reopen or finish the run: every write that ends a run checks it is running.
+export async function stopRun(d: Deps, ws: string, runId: number): Promise<boolean> {
+  const r = await d.sql(`update runs set status = 'stopped', error = 'You stopped this run.', finished_at = $3, messages = null, lock_until = null where workspace_id = $1 and id = $2 and status = 'running' returning id`, [ws, runId, d.now()])
+  if (r.length) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'Stopped by you', 'done')`, [runId])
+  return r.length > 0
+}
+
 // One turn. Returns the run's status afterwards.
-export async function advance(d: Deps, ws: string, runId: number): Promise<string> {
+export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void): Promise<string> {
   const now = d.now()
   const [run] = await d.sql<RunState>(
     `update runs set lock_until = $3, touched_at = $4 where workspace_id = $1 and id = $2 and status = 'running' and (lock_until is null or lock_until < $4)
@@ -142,11 +158,11 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
     // out of turns: report progress honestly instead of failing
     if (run.turns >= MAX_TURNS) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
-      const sum = await chat(d, a.model, msgs, [])
+      const sum = await chat(d, a.model, msgs, [], onText)
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
-    const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec))
+    const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
@@ -174,7 +190,7 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
       ctx.seen += '\n' + out
       msgs.push({ role: 'tool', tool_call_id: call.id, content: out })
     }
-    await d.sql(`update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3, tokens_in = $4, tokens_out = $5, lock_until = null, touched_at = $6 where id = $1`,
+    await d.sql(`update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3, tokens_in = $4, tokens_out = $5, lock_until = null, touched_at = $6 where id = $1 and status = 'running'`,
       [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null])
     return 'running'
   } catch (e) {
@@ -186,14 +202,14 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
       return 'running'
     }
     await step('x', (e as Error).message, 'failed')
-    await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, messages = null, lock_until = null where id = $1`,
+    await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, messages = null, lock_until = null where id = $1 and status = 'running'`,
       [runId, (e as Error).message, tin, tout, d.now()])
     return 'failed'
   }
 }
 
 async function finish(d: Deps, runId: number, status: string, answer: string, tin: number, tout: number) {
-  await d.sql(`update runs set status = $2, answer = $3, tokens_in = $4, tokens_out = $5, finished_at = $6, messages = null, lock_until = null where id = $1`, [runId, status, answer, tin, tout, d.now()])
+  await d.sql(`update runs set status = $2, answer = $3, tokens_in = $4, tokens_out = $5, finished_at = $6, messages = null, lock_until = null where id = $1 and status = 'running'`, [runId, status, answer, tin, tout, d.now()])
 }
 
 // The end of a run: check the work (drafts and answer) with a second pair of

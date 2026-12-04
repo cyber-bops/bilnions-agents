@@ -44,14 +44,17 @@ export function waitFor(r: Response, message = ''): number {
 }
 
 // Short waits happen here; anything longer becomes a pause the run resumes from.
-async function post(d: Deps, body: unknown) {
+type Body = { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+
+async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string) => void) {
   for (let attempt = 0; ; attempt++) {
     const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(onText ? { ...body, stream: true, stream_options: { include_usage: true } } : body),
     })
-    const json = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+    const streamed = onText && r.ok && (r.headers.get('content-type') ?? '').includes('event-stream')
+    const json = (streamed ? await readStream(r, onText!) : await r.json().catch(() => ({}))) as Body
     if (r.status === 429 || r.status >= 500) {
       const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
       if (attempt < 2 && wait <= 3) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
@@ -59,6 +62,44 @@ async function post(d: Deps, body: unknown) {
     }
     return { r, body: json }
   }
+}
+
+// A streamed reply, put back together into the same shape as a plain one. The
+// text is passed on as it arrives; tool calls come in pieces, by index.
+async function readStream(r: Response, onText: (t: string) => void): Promise<Body> {
+  let content = '', usage: Reply['usage'] | undefined, error: Body['error']
+  const calls: ToolCall[] = []
+  const reader = r.body!.getReader(), dec = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let nl
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1)
+      if (!line.startsWith('data:')) continue
+      const data = line.slice(5).trim()
+      if (data === '[DONE]') continue
+      let ev: any
+      try { ev = JSON.parse(data) } catch { continue }
+      if (ev.error) error = ev.error
+      const u = ev.usage ?? ev.x_groq?.usage
+      if (u) usage = { prompt_tokens: u.prompt_tokens ?? 0, completion_tokens: u.completion_tokens ?? 0 }
+      const delta = ev.choices?.[0]?.delta
+      if (!delta) continue
+      if (delta.content) { content += delta.content; onText(delta.content) }
+      for (const tc of delta.tool_calls ?? []) {
+        const c = (calls[tc.index ?? 0] ??= { id: '', type: 'function', function: { name: '', arguments: '' } })
+        if (tc.id) c.id = tc.id
+        if (tc.function?.name) c.function.name += tc.function.name
+        if (tc.function?.arguments) c.function.arguments += tc.function.arguments
+      }
+    }
+  }
+  if (error && !content && !calls.length) return { error }
+  const tool_calls = calls.filter(Boolean)
+  return { choices: [{ message: { content: content || null, tool_calls: tool_calls.length ? tool_calls : undefined } }], usage }
 }
 
 // Each Groq model has its own per-minute limit. When the chosen one is busy, the
@@ -76,27 +117,28 @@ async function standIn<T>(d: Deps, model: string, call: (m: string) => Promise<T
   }
 }
 
-async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]) {
-  return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 })
+async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void) {
+  return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 }, onText)
 }
 
-export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]): Promise<Reply> {
+// `onText` receives the reply's words as Groq writes them.
+export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void): Promise<Reply> {
   if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
-  let { res: { r, body }, used } = await standIn(d, model, (m) => once(d, m, messages, tools))
+  let { res: { r, body }, used } = await standIn(d, model, (m) => once(d, m, messages, tools, onText))
   let switchedFrom: string | undefined
   // the model was retired or is not on this account: use the best one that is
   const gone = r.status === 404 || body.error?.code === 'model_not_found' || body.error?.code === 'model_decommissioned' || /decommissioned|does not exist/i.test(body.error?.message ?? '')
   if (!r.ok && gone) {
     const next = bestOf((await listModels(d)).filter((m) => m !== model))
     if (next) {
-      ;({ r, body } = await once(d, next, messages, tools))
+      ;({ r, body } = await once(d, next, messages, tools, onText))
       used = next; switchedFrom = model
     }
   }
   // the model wrote a tool call that does not fit the tool: tell it what was wrong and let it try again
   for (let n = 0; n < 2 && r.status === 400 && isBadToolCall(body.error); n++) {
     const fix: Msg = { role: 'user', content: `Your last tool call was rejected: ${body.error?.message ?? 'it did not match the tool'}. Call the tool again with valid arguments. Leave out any optional argument you do not need instead of sending null.` }
-    ;({ r, body } = await once(d, used, [...messages, fix], tools))
+    ;({ r, body } = await once(d, used, [...messages, fix], tools, onText))
   }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
   return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom }

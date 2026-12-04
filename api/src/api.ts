@@ -2,7 +2,8 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
-import { startRun, advance } from './runner'
+import { startRun, advance, stopRun } from './runner'
+import { streamSSE } from 'hono/streaming'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
@@ -150,14 +151,32 @@ export function makeApi(w: Wiring) {
       return c.json({ id }, 201)
     } catch (e) { return c.json({ error: (e as Error).message }, 400) }
   })
+  // ?stream=1 answers as server-sent events: `text` while the model writes,
+  // then one `done` with the status and how long to wait.
   app.post('/runs/:id/advance', async (c) => {
-    const d = c.get('d'), id = Number(c.req.param('id'))
-    const status = await advance(d, ws(c), id)
-    if (status === 'missing') return c.json({ error: 'No such run.' }, 404)
-    // paused (Groq busy, or another caller has the turn): say how long to wait
-    const [r] = await d.sql<{ lock_until: Date | null }>(`select lock_until from runs where id = $1`, [id])
-    const wait = status === 'running' && r?.lock_until ? Math.max(0, Math.ceil((new Date(r.lock_until).getTime() - d.now().getTime()) / 1000)) : 0
-    return c.json({ status, wait })
+    const d = c.get('d'), id = Number(c.req.param('id')), w = ws(c)
+    const after = async (status: string) => {
+      // paused (Groq busy, or another caller has the turn): say how long to wait
+      const [r] = await d.sql<{ lock_until: Date | null }>(`select lock_until from runs where id = $1`, [id])
+      const wait = status === 'running' && r?.lock_until ? Math.max(0, Math.ceil((new Date(r.lock_until).getTime() - d.now().getTime()) / 1000)) : 0
+      return { status, wait }
+    }
+    if (c.req.query('stream') !== '1') {
+      const status = await advance(d, w, id)
+      if (status === 'missing') return c.json({ error: 'No such run.' }, 404)
+      return c.json(await after(status))
+    }
+    return streamSSE(c, async (s) => {
+      let chain = Promise.resolve()
+      const status = await advance(d, w, id, (t) => { chain = chain.then(() => s.writeSSE({ event: 'text', data: JSON.stringify(t) })) })
+      await chain
+      await s.writeSSE({ event: 'done', data: JSON.stringify(await after(status)) })
+    })
+  })
+
+  app.post('/runs/:id/stop', async (c) => {
+    const ok = await stopRun(c.get('d'), ws(c), Number(c.req.param('id')))
+    return ok ? c.json({ status: 'stopped' }) : c.json({ error: 'This run already finished.' }, 409)
   })
 
   // runs

@@ -40,6 +40,7 @@ async function madeToday(c: Ctx): Promise<number> {
 // contributors (ODbL). Nominatim allows one request a second, with a
 // User-Agent that names the app; Overpass asks for fair use.
 const OSM_UA = 'Bilnions/1.0 (+https://agents.usezome.com)'
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']
 const KINDS: Record<string, string[]> = {
   clinic: ['clinic', 'doctors'], hospital: ['hospital'], pharmacy: ['pharmacy'], dentist: ['dentist'], laboratory: ['laboratory'],
   any: ['clinic', 'doctors', 'hospital', 'pharmacy', 'dentist', 'laboratory'],
@@ -55,8 +56,17 @@ async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | 
   const kinds = (KINDS[what] ?? KINDS.any).join('|')
   const box = `${south},${west},${north},${east}`
   const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 60;`
-  const r = await c.d.fetch('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded' }, body: `data=${encodeURIComponent(q)}` })
-  if (!r.ok) return `OpenStreetMap's search is busy (${r.status}). Try again in a minute.`
+  // the main Overpass server is often overloaded: try the public mirrors in turn
+  let r: Response | null = null, last = ''
+  for (const host of OVERPASS) {
+    try {
+      r = await c.d.fetch(host, { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded' }, body: `data=${encodeURIComponent(q)}` })
+      if (r.ok) break
+      last = String(r.status)
+    } catch (e) { last = (e as Error).message }
+    r = null
+  }
+  if (!r) return `OpenStreetMap's search servers are all busy right now (${last}). Try again in a few minutes, or use contacts already saved.`
   const els = ((await r.json()) as { elements?: { type: string; id: number; tags?: Record<string, string> }[] }).elements ?? []
   const seen = new Set<string>()
   const out: Found[] = []

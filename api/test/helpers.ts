@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -56,6 +56,18 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       const t = model.shift()
       if (!t) return json({ error: { message: 'script ran out' } }, 400)
       const tool_calls = t.calls?.map((c) => ({ id: `call_${++n}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }))
+      // streamed: the text in small pieces, each tool call split in two, usage last
+      if (body?.stream) {
+        const ev: unknown[] = []
+        for (const piece of (t.content ?? '').match(/.{1,5}/gs) ?? []) ev.push({ choices: [{ delta: { content: piece } }] })
+        tool_calls?.forEach((tc, index) => {
+          const a = tc.function.arguments, half = Math.floor(a.length / 2)
+          ev.push({ choices: [{ delta: { tool_calls: [{ index, id: tc.id, type: 'function', function: { name: tc.function.name, arguments: a.slice(0, half) } }] } }] })
+          ev.push({ choices: [{ delta: { tool_calls: [{ index, function: { arguments: a.slice(half) } }] } }] })
+        })
+        ev.push({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } })
+        return new Response(ev.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+      }
       return json({ choices: [{ message: { role: 'assistant', content: t.content ?? null, tool_calls } }], usage: { prompt_tokens: 100, completion_tokens: 20 } })
     }
     if (url.includes('api.resend.com')) return opts.resendFails ? json({ message: 'domain not verified' }, 403) : json({ id: `re_${++n}` })
@@ -65,7 +77,8 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       return opts.zome && path in opts.zome ? json(opts.zome[path]) : json({ error: 'no' }, 404)
     }
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
-    if (url.includes('overpass-api.de')) return json({ elements: opts.osm?.elements ?? [] })
+    if (url.includes('overpass-api.de') && opts.overpassDown) return json({}, 522)
+    if (url.includes('/api/interpreter')) return json({ elements: opts.osm?.elements ?? [] })
     if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
     if (opts.sites && url in opts.sites) return new Response(opts.sites[url], { headers: { 'content-type': 'text/html' } })
     return new Response('not found', { status: 404 })
@@ -88,7 +101,10 @@ export function client(d: Deps) {
     }, ENV)
     const set = r.headers.get('set-cookie')
     if (set) cookie = set.split(';')[0]
-    return { status: r.status, body: (await r.json().catch(() => null)) as any }
+    const text = await r.text()
+    let parsed: any = null
+    try { parsed = JSON.parse(text) } catch { /* a stream, or empty */ }
+    return { status: r.status, body: parsed, text }
   }
   return { req, get cookie() { return cookie } }
 }
