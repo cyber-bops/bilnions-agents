@@ -379,65 +379,103 @@ export function Schedules() {
 
 const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
 
-// One contact in a side panel: who they are, where they stand, and every email
-// with them, with a box to write to them.
-function ContactPanel({ c, onClose, onChange }: { c: Contact; onClose: () => void; onChange: () => void }) {
+// One contact in a floating panel beside the list: who they are, where they
+// stand, every email with them, and a box to write to them. The list stays
+// usable; up and down move through it.
+function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Contact; onClose: () => void; onChange: () => void; onStep: (d: -1 | 1) => void; canUp: boolean; canDown: boolean }) {
   const mail = useApi<Message[]>(`/messages?contact_id=${c.id}&limit=100`)
   const [stage, setStage] = useState(c.stage)
-  useEffect(() => { setStage(c.stage) }, [c.id, c.stage])
+  const [opened, setOpened] = useState<number | null>(null)
+  const [writing, setWriting] = useState(false)
+  useEffect(() => { setStage(c.stage); setOpened(null); setWriting(false) }, [c.id, c.stage])
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const key = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)
+      if (e.key === 'Escape') onClose()
+      else if (!typing && (e.key === 'ArrowUp' || e.key === 'k')) { e.preventDefault(); onStep(-1) }
+      else if (!typing && (e.key === 'ArrowDown' || e.key === 'j')) { e.preventDefault(); onStep(1) }
+    }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [onClose])
+  }, [onClose, onStep])
   const setTo = async (s: string) => {
     setStage(s)
     try { await api(`/contacts/${c.id}`, { method: 'PATCH', body: { stage: s } }); toast(`${c.business}: ${s}`); onChange() } catch (e) { toast((e as Error).message, 'err'); setStage(c.stage) }
   }
-  const list = [...(mail.data ?? [])].sort((a, b) => a.created_at.localeCompare(b.created_at))
-  const last = list[list.length - 1]
-  const by = c.source.startsWith('agent:') ? `${agent(c.source.slice(6) as Kind)?.name ?? 'An agent'} found them` : c.source === 'import' ? 'Imported' : 'Added by you'
+  const list = [...(mail.data ?? [])].sort((x, y) => y.created_at.localeCompare(x.created_at)) // newest first, like a timeline
+  const last = list[0]
+  const lastIn = list.find((m) => m.direction === 'in')
+  const by = c.source.startsWith('agent:') ? agent(c.source.slice(6) as Kind)?.name ?? 'An agent' : c.source === 'import' ? 'Import' : 'You'
+  const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const copy = async () => { try { await navigator.clipboard.writeText(c.email!); toast('Email copied') } catch { /* no clipboard */ } }
   return (
-    <div className="drawer-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <aside className="drawer" role="dialog" aria-label={c.business}>
-        <header className="drawer-head">
+    <aside className="sheet" role="dialog" aria-label={c.business}>
+      <header className="sheet-head">
+        <span className="mute small">Contact</span>
+        <span className="grow" />
+        <button className="btn ghost icon" onClick={() => onStep(-1)} disabled={!canUp} aria-label="Previous contact"><Icon name="caret" className="ic up" /></button>
+        <button className="btn ghost icon" onClick={() => onStep(1)} disabled={!canDown} aria-label="Next contact"><Icon name="caret" /></button>
+        <button className="btn ghost icon" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+      </header>
+      <div className="sheet-body">
+        <div className="sheet-title">
           <Avatar name={c.business} />
-          <div className="grow"><h2>{c.business}</h2><span className="mute small">{[c.area, by, `added ${ago(c.created_at)}`].filter(Boolean).join(' · ')}</span></div>
-          <button className="btn ghost icon" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
-        </header>
-        <div className="drawer-body">
-          <dl className="facts">
-            <dt>Stage</dt><dd><select className={`stage s-${stage.replace(' ', '-').toLowerCase()}`} value={stage} onChange={(e) => setTo(e.target.value)} aria-label="Stage">{STAGES.map((s) => <option key={s}>{s}</option>)}</select></dd>
-            <dt>Email</dt><dd>{c.email ? <a className="plain" href={`mailto:${c.email}`}>{c.email}</a> : <span className="mute">None found</span>}</dd>
-            {c.phone && <><dt>Phone</dt><dd>{c.phone}</dd></>}
-            {c.website && <><dt>Website</dt><dd><a className="plain" href={c.website} target="_blank" rel="noreferrer">{c.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}</a></dd></>}
-            <dt>Last touch</dt><dd>{ago(c.last_touch_at)}</dd>
-          </dl>
+          <div className="grow"><h2>{c.business}</h2>
+            <span className="sheet-sub">
+              <select className={`stage s-${stage.replace(' ', '-').toLowerCase()}`} value={stage} onChange={(e) => setTo(e.target.value)} aria-label="Stage">{STAGES.map((st) => <option key={st}>{st}</option>)}</select>
+              <span className="mute small">added {ago(c.created_at)}</span>
+            </span>
+          </div>
+        </div>
 
-          <p className="group-name">Conversation{list.length ? ` · ${list.length}` : ''}</p>
-          {!mail.data ? <Loading error={mail.error} /> : list.length ? (
-            <ol className="timeline">
-              {list.map((m) => (
-                <li key={m.id} className={m.direction}>
-                  <span className="tl-dot" aria-hidden="true" />
-                  <div className="tl-card">
-                    <div className="tl-top"><b>{m.direction === 'in' ? c.business : 'You'}</b><span className="mute small">{ago(m.created_at)}</span></div>
-                    <p className="tl-subj">{m.subject}</p>
-                    <pre className="body">{m.body}</pre>
-                  </div>
+        <div className="sheet-actions">
+          {c.email && stage !== 'Not interested' && <button className="btn" onClick={() => setWriting(true)}><Icon name="mail" />{last ? 'Reply' : 'Write email'}</button>}
+          {c.email && <button className="btn" onClick={copy}><Icon name="file" />Copy email</button>}
+          {c.website && <a className="btn" href={c.website} target="_blank" rel="noreferrer"><Icon name="arrow" />Website</a>}
+        </div>
+
+        {writing && c.email && (
+          <Composer key={`${c.id}-${list.length}`} inline to={c.email}
+            subject={last ? (last.subject.startsWith('Re:') ? last.subject : `Re: ${last.subject}`) : `Zome for ${c.business}`}
+            replyTo={last?.id} onSent={() => { setWriting(false); mail.reload(); onChange() }} />
+        )}
+
+        <section>
+          <p className="sheet-label">Timeline</p>
+          {!mail.data ? <Loading error={mail.error} /> : (
+            <ol className="tline">
+              {list.map((m, n) => (
+                <li key={m.id} className={`${m.direction}${n === 0 ? ' latest' : ''}`}>
+                  <button className="tline-row" onClick={() => setOpened(opened === m.id ? null : m.id)} aria-expanded={opened === m.id}>
+                    <span className="tl-dot" aria-hidden="true" />
+                    <span className="grow ell">{m.direction === 'in' ? 'Replied' : 'Emailed'}: {m.subject}</span>
+                    <time className="mute small">{when(m.created_at)}</time>
+                  </button>
+                  {opened === m.id && <pre className="body tline-body">{m.body}</pre>}
                 </li>
               ))}
+              <li className="first"><span className="tline-row static"><span className="tl-dot" aria-hidden="true" /><span className="grow">Added by {by}</span><time className="mute small">{when(c.created_at)}</time></span></li>
             </ol>
-          ) : <p className="mute small none">No emails with {c.business} yet.</p>}
-
-          {c.email && stage !== 'Not interested' && (
-            <Composer key={`${c.id}-${list.length}`} inline to={c.email}
-              subject={last ? (last.subject.startsWith('Re:') ? last.subject : `Re: ${last.subject}`) : `Zome for ${c.business}`}
-              replyTo={last?.id} onSent={() => { mail.reload(); onChange() }} />
           )}
-        </div>
-      </aside>
-    </div>
+        </section>
+
+        <dl className="kv">
+          <dt>Email</dt><dd>{c.email ?? <span className="mute">None found</span>}</dd>
+          <dt>Area</dt><dd>{c.area ?? <span className="mute">—</span>}</dd>
+          {c.phone && <><dt>Phone</dt><dd>{c.phone}</dd></>}
+          {c.website && <><dt>Website</dt><dd className="ell">{c.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}</dd></>}
+          <dt>Found by</dt><dd>{by}</dd>
+          <dt>Last touch</dt><dd>{ago(c.last_touch_at)}</dd>
+        </dl>
+
+        {lastIn && (
+          <div className="sheet-card">
+            <span className="mute small">Latest reply · {ago(lastIn.created_at)}</span>
+            <p>{lastIn.body.replace(/\s+/g, ' ').slice(0, 180)}{lastIn.body.length > 180 ? '…' : ''}</p>
+          </div>
+        )}
+      </div>
+    </aside>
   )
 }
 
@@ -509,7 +547,12 @@ export function Contacts() {
           </table>
         ) : <Empty icon="users" title={stage || q2 ? 'No matches' : 'No contacts yet'} text="Scout adds the clinics and businesses it finds; you can import a list too. Anyone who asks not to be contacted stays on the do-not-contact list." />}
       </div>
-      {openC && <ContactPanel c={openC} onClose={() => setOpenId(null)} onChange={() => q.reload()} />}
+      {openC && q.data && (() => {
+        const i = q.data.findIndex((x) => x.id === openC.id)
+        return <ContactPanel c={openC} onClose={() => setOpenId(null)} onChange={() => q.reload()}
+          canUp={i > 0} canDown={i < q.data.length - 1}
+          onStep={(d) => { const next = q.data![i + d]; if (next) setOpenId(next.id) }} />
+      })()}
     </Page>
   )
 }
