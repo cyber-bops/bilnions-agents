@@ -13,10 +13,9 @@ export const DEPARTMENTS: { name: string; kinds: Kind[] }[] = [
 
 // Models served by Groq (console.groq.com/docs/models)
 export const MODELS = [
-  { id: 'llama-3.3-70b-versatile', label: 'Smart', name: 'Llama 3.3 70B' },
   { id: 'openai/gpt-oss-120b', label: 'Smartest', name: 'GPT-OSS 120B' },
-  { id: 'llama-3.1-8b-instant', label: 'Fastest', name: 'Llama 3.1 8B' },
-  { id: 'qwen/qwen3-32b', label: 'Reasoning', name: 'Qwen3 32B' },
+  { id: 'qwen/qwen3.8-27b', label: 'Balanced', name: 'Qwen 3.8 27B' },
+  { id: 'openai/gpt-oss-20b', label: 'Fastest', name: 'GPT-OSS 20B' },
 ] as const
 
 export type Connector = { name: string; tint: string; glyph: 'mail' | 'pin' | 'z' | 'bank' | 'card' | 'post' | 'chart' }
@@ -39,12 +38,12 @@ const C = {
 
 export const CONFIG: Record<Kind, Config> = {
   dome: {
-    model: 'llama-3.3-70b-versatile', instructions: '', approvals: true, schedule: 'Weekdays at 08:30', dailyLimit: 40,
+    model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Weekdays at 08:30', dailyLimit: 40,
     connectors: [C.places, C.email, C.partners],
     skills: [{ name: 'Prospect research', icon: 'search' }, { name: 'Outbound email', icon: 'mail' }, { name: 'Follow-ups', icon: 'clock' }, { name: 'Lead list hygiene', icon: 'check' }],
   },
   bean: {
-    model: 'llama-3.3-70b-versatile', instructions: '', approvals: true, schedule: 'Every day at 09:00', dailyLimit: 60,
+    model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Every day at 09:00', dailyLimit: 60,
     connectors: [C.partners, C.email],
     skills: [{ name: 'Verification triage', icon: 'check' }, { name: 'Onboarding nudges', icon: 'mail' }, { name: 'Daily ops brief', icon: 'file' }],
   },
@@ -54,7 +53,7 @@ export const CONFIG: Record<Kind, Config> = {
     skills: [{ name: 'Reconciliation', icon: 'check' }, { name: 'Invoicing', icon: 'file' }, { name: 'Weekly report', icon: 'chart' }],
   },
   capsule: {
-    model: 'llama-3.3-70b-versatile', instructions: '', approvals: true, schedule: 'Mondays at 10:00', dailyLimit: 10,
+    model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Mondays at 10:00', dailyLimit: 10,
     connectors: [C.x, C.linkedin, C.instagram, C.analytics],
     skills: [{ name: 'Post writing', icon: 'file' }, { name: 'Ad monitor', icon: 'chart' }, { name: 'Funnel watch', icon: 'search' }],
   },

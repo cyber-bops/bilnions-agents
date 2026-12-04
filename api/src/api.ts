@@ -12,7 +12,7 @@ import { verifySvix, handleResendEvent } from './resend-inbound'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
 
-export const MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant', 'qwen/qwen3-32b']
+export const MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']
 export const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
 const KINDS = ['dome', 'bean', 'block', 'capsule']
 

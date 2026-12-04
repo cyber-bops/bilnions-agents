@@ -12,7 +12,7 @@ export type Reply = { message: { content: string | null; tool_calls?: ToolCall[]
 
 // Best first. Groq retires models, so the list on the account decides: these
 // are only the order of preference among what is there.
-export const PREFERRED = ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.1-8b-instant']
+export const PREFERRED = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-maverick-17b-128e-instruct', 'llama-3.1-8b-instant']
 // models that are not for chat
 const NOT_CHAT = /whisper|tts|guard|embed|distil|playai|orpheus|compound|prompt-guard/i
 
