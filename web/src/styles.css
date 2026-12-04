@@ -87,13 +87,13 @@ kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--ink-3); bo
 .row-crew { display: flex; align-items: center; gap: 16px; }
 .spot { position: relative; }
 /* an agent that needs the person: a small count with a soft pulse, and a hop now and then */
-.badge { position: absolute; top: -5px; right: -7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--alert); color: #fff;
+.badge { position: absolute; top: -6px; right: -8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--alert); color: #fff;
   font-size: 10px; font-weight: 600; display: grid; place-items: center; box-shadow: 0 0 0 2px #fff; pointer-events: none; animation: badgein .4s cubic-bezier(.3,1.8,.5,1) both .8s; }
 .badge::before { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 0 0 rgba(229,24,110,.45); animation: ring 2s var(--ease) infinite 1.2s; }
 @keyframes badgein { from { transform: scale(0); } to { transform: scale(1); } }
 @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(229,24,110,.45); } 70%, 100% { box-shadow: 0 0 0 7px rgba(229,24,110,0); } }
-.spot.needs .bilnion { animation: arrive .7s cubic-bezier(.2,1.4,.4,1) both, hey 5.2s cubic-bezier(.3,1.6,.5,1) infinite 1.5s; }
-@keyframes hey { 0%, 88%, 100% { transform: translateY(0); } 91% { transform: translateY(-6px) rotate(-5deg); } 95% { transform: translateY(0) rotate(3deg); } }
+.spot.needs .bilnion { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--alert); animation: arrive .7s cubic-bezier(.2,1.4,.4,1) both, halo 2.4s var(--ease) infinite 1.2s; }
+@keyframes halo { 0% { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--alert), 0 0 0 3.5px rgba(229,24,110,.35); } 70%, 100% { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--alert), 0 0 0 10px rgba(229,24,110,0); } }
 .spark { width: 11px; height: 11px; flex: none; background: linear-gradient(135deg, #F55036, #FF9F1C); clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
 
 .bilnion { position: relative; display: grid; place-items: center; outline: none; border-radius: 14px;
@@ -112,37 +112,28 @@ kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--ink-3); bo
 .bilnion .shade .eye { fill: rgba(0,0,0,.2); }
 .bilnion .shade .line, .bilnion .shade .pill { stroke: rgba(0,0,0,.2); }
 
-/* personality: each body has its own idle */
-.dome .body { animation: squash 2.6s cubic-bezier(.3,0,.3,1) infinite; }
-@keyframes squash { 0%, 55%, 100% { transform: scale(1, 1); } 62% { transform: scale(1.08, .9); } 72% { transform: translateY(-4px) scale(.96, 1.05); } 84% { transform: scale(1.03, .97); } }
-.bean .body { animation: wobble 3.4s ease-in-out infinite; }
-@keyframes wobble { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(6deg); } }
-.block .body { animation: tumble 4.6s cubic-bezier(.6,0,.3,1) infinite; }
-@keyframes tumble { 0%, 72% { transform: rotate(0); } 84% { transform: rotate(-10deg) translateY(-3px); } 93% { transform: rotate(3deg); } 100% { transform: rotate(0); } }
-.capsule .body { animation: swing 2.8s ease-in-out infinite; transform-origin: 50% 10%; }
-@keyframes swing { 0%, 100% { transform: rotate(7deg); } 50% { transform: rotate(-7deg); } }
+/* inside a circle: the body rises from the bottom edge and never leaves the outline */
+.bilnion.framed { border-radius: 50%; }
+.bilnion .frame { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; background: var(--tint); box-shadow: inset 0 0 0 1px rgba(10,10,11,.06); isolation: isolate; }
+.bilnion.framed .body { position: absolute; left: 8%; width: 84%; top: 24%; height: 84%; }
+.bilnion.framed.active .frame { box-shadow: inset 0 0 0 1.5px var(--ink); }
 
-/* feelings move the whole body */
-.mood-happy .feel { animation: glee .5s cubic-bezier(.3,1.6,.5,1) 2; }
-@keyframes glee { 0%, 100% { transform: translateY(0) scale(1); } 40% { transform: translateY(-6px) scale(.95, 1.07); } 70% { transform: translateY(0) scale(1.06, .94); } }
-.mood-surprised .feel { animation: jolt .45s cubic-bezier(.2,1.8,.5,1); }
-@keyframes jolt { 0% { transform: scale(1); } 30% { transform: translateY(-9px) scale(.9, 1.14); } 100% { transform: scale(1); } }
-.mood-sad .feel { transform: translateY(2px) scale(1.03, .93); transition: transform .5s ease; }
-.mood-sad .body { animation-duration: 6s; }
-.mood-sleepy .feel { animation: doze 2.6s ease-in-out infinite; }
-@keyframes doze { 0%, 100% { transform: rotate(-4deg) scale(1.02, .97); } 50% { transform: rotate(-6deg) scale(.99, 1.01); } }
-.mood-sleepy .body { animation: none; }
-.mood-love .feel { animation: sway 1.2s ease-in-out infinite; }
-@keyframes sway { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg) translateY(-2px); } }
-.mood-curious .feel { transform: rotate(-9deg); transition: transform .3s cubic-bezier(.3,1.6,.5,1); }
+/* restrained motion: a slow breath, a slight sway, blinks */
+.bilnion .body { animation: breathe 4.8s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.015, .985) translateY(.5px); } }
+.bean .body { animation: lean 6s ease-in-out infinite; }
+@keyframes lean { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
+.capsule .body { animation: lean 5.2s ease-in-out infinite; transform-origin: 50% 100%; }
 
-/* little signs over the head */
-.zz { position: absolute; right: -6px; top: -8px; font-size: 11px; font-weight: 600; color: #8E8E93; pointer-events: none; }
-.zz i { position: absolute; font-style: normal; animation: zz 2.4s ease-in infinite; opacity: 0; }
-.zz i:nth-child(2) { animation-delay: 1.2s; font-size: 9px; }
-@keyframes zz { 0% { opacity: 0; transform: translate(0, 4px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(8px, -12px); } }
-.bang { position: absolute; right: -4px; top: -10px; font-size: 14px; font-weight: 700; color: var(--ink); pointer-events: none; animation: bang .35s cubic-bezier(.3,1.8,.5,1) both; }
-@keyframes bang { from { opacity: 0; transform: scale(.3) translateY(4px); } to { opacity: 1; transform: none; } }
+/* feelings: the eyes say it; the body only shifts a little */
+.mood-happy .feel { animation: lift .6s var(--ease); }
+@keyframes lift { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
+.mood-surprised .feel { animation: lift .45s var(--ease); }
+.mood-sad .feel { transform: translateY(1.5px); transition: transform .5s ease; }
+.mood-sleepy .feel { transform: translateY(1px) rotate(-2deg); transition: transform .8s ease; }
+.mood-sleepy .body { animation-duration: 7s; }
+.mood-curious .feel { transform: rotate(-4deg); transition: transform .4s var(--ease); }
+.mood-love .feel { transform: none; }
 
 /* hover: a springy squash; the open one has a dot under it */
 .bilnion:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
@@ -405,7 +396,7 @@ kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--ink-3); bo
 .moods figure { margin: 0; display: grid; justify-items: center; gap: 10px; font-size: 12px; color: var(--ink-2); }
 
 @media (prefers-reduced-motion: reduce) {
-  .bilnion, .bilnion .body, .bilnion .feel, .zz i, .bang, .hero, .attention, .attention .pulse, .menu, .steps li, .answer, .artifact, .bar .col, .badge, .badge::before, .spot.needs .bilnion { animation: none !important; }
+  .bilnion, .bilnion .body, .bilnion .feel, .hero, .attention, .attention .pulse, .menu, .steps li, .answer, .artifact, .bar .col, .badge, .badge::before, .spot.needs .bilnion { animation: none !important; }
   .bilnion .eyes { transition: none; }
 }
 .mail-boxes .item .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

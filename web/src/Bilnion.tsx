@@ -15,11 +15,11 @@ export const BILNIONS: Agent[] = [
 ]
 
 // Lit from the top left: a light, the body colour, and a deep tone where it turns away.
-const COLOR: Record<Kind, { base: string; light: string; dark: string }> = {
-  dome: { base: '#FF6B2C', light: '#FFB27A', dark: '#D4440E' },
-  bean: { base: '#17B26A', light: '#7BE3AE', dark: '#08804A' },
-  block: { base: '#26262C', light: '#62626C', dark: '#0A0A0C' },
-  capsule: { base: '#FF5EC4', light: '#FFB3E8', dark: '#D3329A' },
+const COLOR: Record<Kind, { base: string; light: string; dark: string; tint: string }> = {
+  dome: { base: '#FF6B2C', light: '#FFB27A', dark: '#D4440E', tint: '#FFF1E9' },
+  bean: { base: '#17B26A', light: '#7BE3AE', dark: '#08804A', tint: '#E9F8F0' },
+  block: { base: '#26262C', light: '#62626C', dark: '#0A0A0C', tint: '#EFEFF2' },
+  capsule: { base: '#FF5EC4', light: '#FFB3E8', dark: '#D3329A', tint: '#FFEDF8' },
 }
 // where the light catches each body
 const GLINT: Record<Kind, { x: number; y: number; rx: number; ry: number; r: number }> = {
@@ -60,8 +60,8 @@ function Eye({ mood, cx, cy, side, shut }: { mood: Mood; cx: number; cy: number;
   }
 }
 
-export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false, delay = 0, onOpen, onHover }: {
-  agent: Agent; size?: number; mood?: Mood; look?: { x: number; y: number }; active?: boolean; delay?: number
+export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false, framed = true, delay = 0, onOpen, onHover }: {
+  agent: Agent; size?: number; mood?: Mood; look?: { x: number; y: number }; active?: boolean; framed?: boolean; delay?: number
   onOpen?: () => void; onHover?: (on: boolean) => void
 }) {
   const ref = useRef<HTMLElement>(null)
@@ -111,7 +111,8 @@ export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false,
       <Eye mood={mood} cx={b.x + b.gap / 2} cy={b.y} side={1} shut={shut} />
     </g>
   )
-  const art = (
+  const art = framed ? <span className="frame">{figure()}</span> : figure()
+  function figure() { return (
     <span className="body" style={{ animationDelay: `${delay}ms` }}>
       <span className="feel">
         <svg viewBox="4 4 56 56" aria-hidden="true">
@@ -136,21 +137,12 @@ export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false,
           <ellipse cx={g.x} cy={g.y} rx={g.rx} ry={g.ry} fill={`url(#g${uid})`} transform={`rotate(${g.r} ${g.x} ${g.y})`} />
           {eyes('eyes shade', 0.9)}
           {eyes('eyes', 0)}
-          {(mood === 'happy' || mood === 'love') && (
-            <g className="cheeks">
-              <ellipse cx={b.x - b.gap / 2 - 5} cy={b.y + 6} rx="3" ry="1.8" />
-              <ellipse cx={b.x + b.gap / 2 + 5} cy={b.y + 6} rx="3" ry="1.8" />
-            </g>
-          )}
         </svg>
       </span>
-      {mood === 'sleepy' && <span className="zz" aria-hidden="true"><i>z</i><i>z</i></span>}
-      {mood === 'surprised' && <span className="bang" aria-hidden="true">!</span>}
-      {mood === 'curious' && <span className="bang" aria-hidden="true">?</span>}
     </span>
-  )
-  const cls = `bilnion ${agent.kind} mood-${mood}${active ? ' active' : ''}`
-  const style = { width: size, height: size, animationDelay: `${delay}ms` }
+  ) }
+  const cls = `bilnion ${agent.kind} mood-${mood}${active ? ' active' : ''}${framed ? ' framed' : ''}`
+  const style = { width: size, height: size, animationDelay: `${delay}ms`, '--tint': COLOR[agent.kind].tint } as React.CSSProperties
   if (!onOpen) return <span ref={ref as React.RefObject<HTMLSpanElement>} className={cls} style={style} role="img" aria-label={`${agent.name}, feeling ${mood}`}>{art}</span>
   return (
     <button ref={ref as React.RefObject<HTMLButtonElement>} className={cls} style={style} onClick={onOpen}
