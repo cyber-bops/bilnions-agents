@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string> } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] } } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -43,6 +43,8 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       return json({ choices: [{ message: { role: 'assistant', content: t.content ?? null, tool_calls } }], usage: { prompt_tokens: 100, completion_tokens: 20 } })
     }
     if (url.includes('api.resend.com')) return opts.resendFails ? json({ message: 'domain not verified' }, 403) : json({ id: `re_${++n}` })
+    if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
+    if (url.includes('overpass-api.de')) return json({ elements: opts.osm?.elements ?? [] })
     if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
     if (opts.sites && url in opts.sites) return new Response(opts.sites[url], { headers: { 'content-type': 'text/html' } })
     return new Response('not found', { status: 404 })

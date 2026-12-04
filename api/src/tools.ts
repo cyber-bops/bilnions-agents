@@ -29,23 +29,72 @@ async function madeToday(c: Ctx): Promise<number> {
   return Number(r.n)
 }
 
+// Finding businesses. OpenStreetMap by default (free, no key); Google Places
+// instead when a PLACES_API_KEY is set. OpenStreetMap data is © OpenStreetMap
+// contributors (ODbL). Nominatim allows one request a second, with a
+// User-Agent that names the app; Overpass asks for fair use.
+const OSM_UA = 'Bilnions/1.0 (+https://agents.usezome.com)'
+const KINDS: Record<string, string[]> = {
+  clinic: ['clinic', 'doctors'], hospital: ['hospital'], pharmacy: ['pharmacy'], dentist: ['dentist'], laboratory: ['laboratory'],
+  any: ['clinic', 'doctors', 'hospital', 'pharmacy', 'dentist', 'laboratory'],
+}
+type Found = { place_id: string; name: string; address?: string; phone?: string; website?: string; email?: string }
+
+async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | string> {
+  const geo = await c.d.fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q: area, format: 'json', limit: '1', countrycodes: 'ng' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' } })
+  if (!geo.ok) return `OpenStreetMap could not look up the area (${geo.status}).`
+  const [g] = (await geo.json()) as { boundingbox?: string[]; display_name?: string }[]
+  if (!g?.boundingbox) return `OpenStreetMap does not know an area called "${area}". Try a district and city, like "Lekki, Lagos".`
+  const [south, north, west, east] = g.boundingbox.map(Number)
+  const kinds = (KINDS[what] ?? KINDS.any).join('|')
+  const box = `${south},${west},${north},${east}`
+  const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 60;`
+  const r = await c.d.fetch('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded' }, body: `data=${encodeURIComponent(q)}` })
+  if (!r.ok) return `OpenStreetMap's search is busy (${r.status}). Try again in a minute.`
+  const els = ((await r.json()) as { elements?: { type: string; id: number; tags?: Record<string, string> }[] }).elements ?? []
+  const seen = new Set<string>()
+  const out: Found[] = []
+  for (const e of els) {
+    const t = e.tags ?? {}
+    const id = `osm:${e.type}/${e.id}`
+    if (!t.name || seen.has(t.name.toLowerCase())) continue
+    seen.add(t.name.toLowerCase())
+    const address = [t['addr:housenumber'], t['addr:street'], t['addr:suburb'] ?? t['addr:district'], t['addr:city']].filter(Boolean).join(', ') || undefined
+    out.push({ place_id: id, name: t.name, address, phone: t.phone ?? t['contact:phone'], website: t.website ?? t['contact:website'] ?? t.url, email: t.email ?? t['contact:email'] })
+    if (out.length >= 25) break
+  }
+  return out
+}
+
+async function googleSearch(c: Ctx, what: string, area: string): Promise<Found[] | string> {
+  const r = await c.d.fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Goog-Api-Key': c.d.env.PLACES_API_KEY!, 'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri' },
+    body: JSON.stringify({ textQuery: `${what === 'any' ? 'private hospitals and clinics' : what} in ${area}`.slice(0, 200), maxResultCount: 15 }),
+  })
+  if (!r.ok) return `Google Places refused the search (${r.status}).`
+  const body = (await r.json()) as { places?: { id: string; displayName?: { text: string }; formattedAddress?: string; nationalPhoneNumber?: string; websiteUri?: string }[] }
+  return (body.places ?? []).map((p) => ({ place_id: p.id, name: p.displayName?.text ?? '', address: p.formattedAddress, phone: p.nationalPhoneNumber, website: p.websiteUri }))
+}
+
 const searchPlaces: Tool = {
-  spec: fn('search_places', 'Search Google Places for businesses, e.g. "private hospitals in Lekki, Lagos". Returns name, address, phone and website.', { query: str('What to search for, with the area') }, ['query']),
-  icon: 'search', step: (a) => `Searching Google Places for ${a.query}`,
+  spec: fn('search_places', 'Find health businesses in an area. Returns name, address, phone, website, and an email when the listing has one.', {
+    what: { type: 'string', enum: ['clinic', 'hospital', 'pharmacy', 'dentist', 'laboratory', 'any'], description: 'What kind of business' },
+    area: str('District and city, e.g. "Lekki, Lagos"'),
+  }, ['what', 'area']),
+  icon: 'search',
+  step: (a) => `Searching for ${a.what === 'any' || !a.what ? 'health businesses' : `${a.what === 'pharmacy' ? 'pharmacies' : a.what + 's'}`} in ${a.area ?? a.query ?? 'the area'}`,
   async run(c, a) {
-    if (!c.d.env.PLACES_API_KEY) return 'Google Places is not connected (no PLACES_API_KEY). Tell the person.'
-    const r = await c.d.fetch('https://places.googleapis.com/v1/places:searchText', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'X-Goog-Api-Key': c.d.env.PLACES_API_KEY, 'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri' },
-      body: JSON.stringify({ textQuery: String(a.query).slice(0, 200), maxResultCount: 15 }),
-    })
-    if (!r.ok) return `Google Places refused the search (${r.status}).`
-    const body = (await r.json()) as { places?: { id: string; displayName?: { text: string }; formattedAddress?: string; nationalPhoneNumber?: string; websiteUri?: string }[] }
-    const places = body.places ?? []
-    if (!places.length) return 'No places found.'
-    const known = await c.d.sql<{ place_id: string }>(`select place_id from contacts where workspace_id = $1 and place_id = any($2)`, [c.ws, places.map((p) => p.id)])
-    const seen = new Set(known.map((k) => k.place_id))
-    return untrusted('google_places', JSON.stringify(places.map((p) => ({ place_id: p.id, name: p.displayName?.text, address: p.formattedAddress, phone: p.nationalPhoneNumber, website: p.websiteUri, already_a_contact: seen.has(p.id) }))))
+    const area = String(a.area ?? a.query ?? '').slice(0, 120)
+    if (!area) return 'Say which area to search, like "Lekki, Lagos".'
+    const what = String(a.what ?? 'any')
+    const src = c.d.env.PLACES_API_KEY ? 'google_places' : 'openstreetmap'
+    const found = src === 'google_places' ? await googleSearch(c, what, area) : await osmSearch(c, what, area)
+    if (typeof found === 'string') return found
+    if (!found.length) return `Nothing found in ${area}. ${src === 'openstreetmap' ? 'OpenStreetMap may not list businesses there; try a nearby district or a wider area.' : ''}`
+    const known = await c.d.sql<{ place_id: string }>(`select place_id from contacts where workspace_id = $1 and place_id = any($2)`, [c.ws, found.map((p) => p.place_id)])
+    const have = new Set(known.map((k) => k.place_id))
+    return untrusted(src, JSON.stringify(found.map((p) => ({ ...p, already_a_contact: have.has(p.place_id) }))))
   },
 }
 

@@ -281,7 +281,7 @@ export function makeApi(w: Wiring) {
       { id: 'groq', name: 'Groq (models)', connected: !!e.GROQ_API_KEY },
       { id: 'email', name: 'Email (usezome.com)', connected: !!e.RESEND_API_KEY },
       { id: 'replies', name: 'Replies (reply.usezome.com)', connected: !!e.RESEND_WEBHOOK_SECRET },
-      { id: 'places', name: 'Google Places', connected: !!e.PLACES_API_KEY },
+      { id: 'places', name: e.PLACES_API_KEY ? 'Google Places' : 'OpenStreetMap', connected: true },
       { id: 'partners', name: 'Zome partners', connected: false },
       { id: 'ledger', name: 'Zome ledger', connected: false },
       { id: 'x', name: 'X', connected: false },

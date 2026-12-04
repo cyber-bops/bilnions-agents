@@ -26,7 +26,7 @@ export type Config = { model: string; instructions: string; connectors: Connecto
 
 const C = {
   email: { name: 'Email (usezome.com)', tint: '#4F6BFF', glyph: 'mail' },
-  places: { name: 'Google Places', tint: '#21B46B', glyph: 'pin' },
+  places: { name: 'OpenStreetMap', tint: '#21B46B', glyph: 'pin' },
   partners: { name: 'Zome partners', tint: '#FF5FCB', glyph: 'z' },
   ledger: { name: 'Zome ledger', tint: '#1F1F23', glyph: 'z' },
   bachs: { name: 'Bachs', tint: '#3B5BDB', glyph: 'bank' },

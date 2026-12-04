@@ -52,7 +52,7 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (id: string
 }
 
 // Which backend connector each listed connector is.
-const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'Google Places': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
+const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'OpenStreetMap': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
 const SCHEDULES = ['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask']
 
 function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p: Partial<AgentRow>) => void; kind: Kind; runs: ThreadRow[] | null; current: number | null }) {

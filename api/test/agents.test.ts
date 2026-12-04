@@ -68,7 +68,7 @@ describe('a run', () => {
       sites: { 'https://lekkicare.example/': '<html><a href="mailto:hello@lekkicare.example">Email us</a><img src="logo@2x.png"></html>' },
       places: [{ id: 'p1', displayName: { text: 'Lekki Care Clinic' }, formattedAddress: 'Lekki, Lagos', websiteUri: 'https://lekkicare.example' }],
       model: [
-        { calls: [{ name: 'search_places', args: { query: 'clinics in Lekki' } }] },
+        { calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Lekki, Lagos' } }] },
         { calls: [{ name: 'find_email', args: { website: 'https://lekkicare.example' } }] },
         { calls: [{ name: 'save_contact', args: { business: 'Lekki Care Clinic', email: 'hello@lekkicare.example', place_id: 'p1' } }] },
         { calls: [{ name: 'draft_email', args: { contact_id: 1, subject: 'HMO claims, paid faster', body: 'Hello,\n\nShort note.\n\nBops, Zome' } }] },
@@ -83,7 +83,7 @@ describe('a run', () => {
     expect(run.tokens_in).toBe(500)
     const steps = await sql<any>('select text, state from steps where run_id = $1 order by id', [id])
     expect(steps.map((s) => s.text)).toEqual([
-      'Searching Google Places for clinics in Lekki', 'Reading lekkicare.example for an email address', 'Saving Lekki Care Clinic as a contact', 'Drafting an email for your approval', 'Waiting for your approval (1 item)',
+      'Searching for clinics in Lekki, Lagos', 'Reading lekkicare.example for an email address', 'Saving Lekki Care Clinic as a contact', 'Drafting an email for your approval', 'Waiting for your approval (1 item)',
     ])
     expect((await sql<any>('select email, email_source from contacts'))[0]).toEqual({ email: 'hello@lekkicare.example', email_source: 'website' })
     expect(net.sent()).toHaveLength(0) // nothing leaves without approval
@@ -150,6 +150,40 @@ describe('a run', () => {
     await execute(d, 'zome', id)
     expect(net.sent()).toHaveLength(1)
     expect((await sql<any>('select status from runs where id = $1', [id]))[0].status).toBe('done')
+  })
+})
+
+describe('OpenStreetMap search', () => {
+  it('finds clinics with no key, and keeps the email a listing gives', async () => {
+    const net = fakeNet({
+      osm: { bbox: ['6.42', '6.47', '3.43', '3.60'], elements: [
+        { type: 'node', id: 1, tags: { amenity: 'clinic', name: 'Admiralty Clinic', 'addr:street': 'Admiralty Way', 'addr:city': 'Lagos', phone: '+234 800 000 0000', email: 'care@admiralty.example' } },
+        { type: 'way', id: 2, tags: { amenity: 'hospital', name: 'Lekki Hospital', website: 'https://lekkihospital.example' } },
+        { type: 'node', id: 3, tags: { amenity: 'clinic' } }, // no name: left out
+      ] },
+      model: [
+        { calls: [{ name: 'search_places', args: { what: 'any', area: 'Lekki, Lagos' } }] },
+        { calls: [{ name: 'save_contact', args: { business: 'Admiralty Clinic', email: 'care@admiralty.example', place_id: 'osm:node/1' } }] },
+        { content: 'Found 2.' },
+      ],
+    })
+    const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'find clinics', 'ask'))
+    const overpass = net.calls.find((x) => x.url.includes('overpass'))!
+    expect(decodeURIComponent(overpass.body ?? '')).toContain('(6.42,3.43,6.47,3.6)')
+    expect(overpass.headers['user-agent']).toContain('Bilnions')
+    const out = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content
+    expect(out).toContain('<untrusted source="openstreetmap">')
+    expect(out).toContain('Admiralty Way, Lagos')
+    expect(out).not.toContain('osm:node/3')
+    expect((await sql<any>('select business, email from contacts'))[0]).toEqual({ business: 'Admiralty Clinic', email: 'care@admiralty.example' })
+  })
+
+  it('says so when the area is unknown', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Nowhere' } }] }, { content: 'none' }] })
+    const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'find', 'ask'))
+    expect(net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content).toContain('does not know an area')
   })
 })
 
@@ -501,7 +535,7 @@ describe('the API', () => {
   it('says which connectors are set, never the keys', async () => {
     const net = fakeNet(), d = makeDeps(net, undefined, { PLACES_API_KEY: undefined }), c = await signIn(d, net)
     const r = (await c.req('GET', '/api/connectors')).body
-    expect(r.find((x: any) => x.id === 'places').connected).toBe(false)
+    expect(r.find((x: any) => x.id === 'places')).toEqual({ id: 'places', name: 'OpenStreetMap', connected: true })
     expect(JSON.stringify(r)).not.toContain('test-groq')
   })
 })

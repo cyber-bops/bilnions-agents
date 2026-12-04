@@ -456,7 +456,7 @@ export function Skills() {
 // through the browser.
 const HOW: Record<string, { id: string; how: string }> = {
   'Email (usezome.com)': { id: 'email', how: 'npx wrangler secret put RESEND_API_KEY' },
-  'Google Places': { id: 'places', how: 'npx wrangler secret put PLACES_API_KEY' },
+  OpenStreetMap: { id: 'places', how: 'Free, no key. Map data © OpenStreetMap contributors.' },
   'Zome partners': { id: 'partners', how: 'Coming next: read-only access to partner onboarding' },
   'Zome ledger': { id: 'ledger', how: 'Coming next: read-only access to the ledger' },
   Bachs: { id: 'bachs', how: 'Coming next' }, Kora: { id: 'kora', how: 'Coming next' },
@@ -486,7 +486,7 @@ export function Connectors() {
               <div className="tile-top"><Dot c={c} size={36} /><span className={`tag ${on ? 'approved' : 'off'}`}>{q.data ? (on ? 'Connected' : 'Not connected') : '…'}</span></div>
               <b>{c.name}</b>
               <span className="used">{by.map((k) => <Bilnion key={k} agent={agent(k)} size={16} mood="calm" look={{ x: 0, y: 0 }} />)}Used by {by.map((k) => agent(k).name).join(', ')}</span>
-              {q.data && !on && h && (h.how.startsWith('npx') ? <code className="how">{h.how}</code> : <span className="mute small">{h.how}</span>)}
+              {q.data && h && (!on || h.id === 'places') && (h.how.startsWith('npx') ? <code className="how">{h.how}</code> : <span className="mute small">{h.how}</span>)}
             </div>
           )
         })}
