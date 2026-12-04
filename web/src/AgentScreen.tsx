@@ -215,7 +215,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
         if (r.status !== 'running') break
       }
       driving.current = null
-      threads.reload(); refreshHome()
+      // a run can change the agent (a model Groq retired is replaced)
+      threads.reload(); agents.reload(); refreshHome()
     })()
     return () => { stop = true }
   }, [live, last?.id])
