@@ -605,7 +605,12 @@ a.review { text-decoration: none; }
 /* writing mail */
 .mscrim { position: fixed; inset: 0; z-index: 40; background: rgba(10,10,11,.18); display: grid; place-items: center; padding: 16px; animation: fade .15s var(--ease) both; }
 @keyframes fade { from { opacity: 0 } }
-.mcompose { width: min(620px, 100%); background: var(--paper); border-radius: 16px; box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--rule); display: grid; overflow: hidden; animation: menu .18s var(--ease) both; }
+.mcompose { position: fixed; top: 76px; right: 16px; bottom: 16px; width: min(460px, calc(100vw - 32px)); z-index: 45; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--paper); border-radius: 16px; box-shadow: 0 24px 48px -16px rgba(10,10,11,.22), 0 2px 6px rgba(10,10,11,.05), inset 0 0 0 1px var(--rule); animation: slidein .2s var(--ease) both; }
+form.mcompose textarea { flex: 1; resize: none; }
+.mcompose footer { border-top: 1px solid var(--rule-2); }
+@media (max-width: 860px) { .mcompose { top: 72px; right: 8px; bottom: 8px; width: calc(100vw - 16px); } }
+@media (max-width: 640px) { .mcompose { bottom: calc(72px + env(safe-area-inset-bottom)); top: 68px; } }
 .mcompose header { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--rule-2); font-size: 14px; }
 .mcompose .x { width: 30px; padding: 0; }
 .mfield { display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--rule-2); }

@@ -239,7 +239,7 @@ export function Mail() {
         <label className="search"><Icon name="search" /><input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search mail" aria-label="Search mail" /></label>
       </div>
 
-      {composing && <div className="mscrim" onClick={(e) => { if (e.target === e.currentTarget) setComposing(false) }}><Composer onClose={() => setComposing(false)} onSent={() => { setComposing(false); setBox('out'); q.reload() }} /></div>}
+      {composing && <Composer onClose={() => setComposing(false)} onSent={() => { setComposing(false); setBox('out'); q.reload() }} />}
       {!q.data ? <Loading error={q.error} /> : !list.length ? (
         <Empty icon={box === 'in' ? 'inbox' : 'mail'} title={f ? 'No matches' : box === 'in' ? 'No replies yet' : 'Nothing sent yet'}
           text={f ? 'Try another word.' : box === 'in' ? `When someone answers an outreach email, it lands here and their contact moves to Replied.${settings ? ` A copy also goes to ${settings.forward_to}.` : ''}` : 'Emails you approve are sent and listed here.'} />
