@@ -4,9 +4,7 @@ import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 import { Usage } from './Usage'
-import { DEPARTMENTS } from './config'
 import { Icon } from './icons'
-import { ATTENTION } from './runs'
 
 function Logo() {
   return (
@@ -54,20 +52,6 @@ export default function App() {
         <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat</button>
         <button className={`item${screen.page === 'home' ? ' on' : ''}`} onClick={() => go('#/')}><Icon name="home" />Home</button>
         <button className={`item${screen.page === 'usage' ? ' on' : ''}`} onClick={() => go('#/usage')}><Icon name="usage" />Usage</button>
-        {DEPARTMENTS.map((d) => (
-          <div key={d.name} className="group">
-            <p className="group-name">{d.name}</p>
-            {d.kinds.map((k) => {
-              const a = BILNIONS.find((b) => b.kind === k)!
-              return (
-                <button key={k} className={`item agent-item${open === k ? ' on' : ''}`} onClick={() => go(`#/agent/${slug(k)}`)}>
-                  <Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} />{a.name}
-                  {ATTENTION[k].count > 0 && <span className="side-badge" aria-label={`${ATTENTION[k].count} waiting for you`}>{ATTENTION[k].count}</span>}
-                </button>
-              )
-            })}
-          </div>
-        ))}
       </aside>
       <main className="main">
         {screen.page === 'agent' && <AgentScreen kind={screen.kind} />}
