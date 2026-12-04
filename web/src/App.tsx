@@ -4,6 +4,8 @@ import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 import { Usage } from './Usage'
+import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings } from './pages'
+import { ATTENTION } from './runs'
 import { Icon } from './icons'
 
 function Logo() {
@@ -14,20 +16,47 @@ function Logo() {
   )
 }
 
-// The screen is kept in the address (#/agent/scout, #/usage), so a refresh
+// The navigation. Agents live in the top panel; the sidebar is for places.
+const NAV = [
+  { group: 'Workspace', items: [
+    { id: 'home', label: 'Home', icon: 'home' },
+    { id: 'inbox', label: 'Inbox', icon: 'inbox' },
+    { id: 'mail', label: 'Mail', icon: 'mail' },
+    { id: 'briefings', label: 'Briefings', icon: 'sun' },
+  ] },
+  { group: 'Work', items: [
+    { id: 'runs', label: 'Runs', icon: 'runs' },
+    { id: 'schedules', label: 'Schedules', icon: 'calendar' },
+    { id: 'contacts', label: 'Contacts', icon: 'users' },
+  ] },
+  { group: 'Build', items: [
+    { id: 'skills', label: 'Skills', icon: 'bolt' },
+    { id: 'connectors', label: 'Connectors', icon: 'plug' },
+  ] },
+  { group: 'Admin', items: [
+    { id: 'usage', label: 'Usage', icon: 'usage' },
+    { id: 'settings', label: 'Settings', icon: 'gear' },
+  ] },
+] as const
+type PageId = (typeof NAV)[number]['items'][number]['id']
+const PAGES = NAV.flatMap((g) => g.items.map((i) => i.id)) as PageId[]
+
+// The screen is kept in the address (#/inbox, #/agent/scout), so a refresh
 // or a shared link opens the same place.
-type Screen = { page: 'home' } | { page: 'usage' } | { page: 'agent'; kind: Kind } | { page: 'moods' }
+type Screen = { page: PageId } | { page: 'agent'; kind: Kind } | { page: 'moods' }
 
 function read(): Screen {
   const m = location.hash.match(/^#\/agent\/(\w+)/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
   if (a) return { page: 'agent', kind: a.kind }
-  if (location.hash === '#/usage') return { page: 'usage' }
-  if (import.meta.env.DEV && location.hash === '#/moods') return { page: 'moods' }
+  const p = location.hash.replace(/^#\/?/, '') as PageId
+  if (PAGES.includes(p)) return { page: p }
+  if (import.meta.env.DEV && p === ('moods' as PageId)) return { page: 'moods' }
   return { page: 'home' }
 }
 
 const slug = (k: Kind) => BILNIONS.find((b) => b.kind === k)!.name.toLowerCase()
+const waiting = BILNIONS.reduce((n, b) => n + ATTENTION[b.kind].count, 0)
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>(read)
@@ -42,20 +71,43 @@ export default function App() {
   return (
     <div className="shell">
       <header className="top">
-        <div className="brand"><Logo /></div>
-        <nav className="crew" aria-label="Bilnions">
+        <div className="brand"><Logo /><span className="brand-name">Zome <span className="mute">Agents</span></span></div>
+        <nav className="crew" aria-label="Agents">
           <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>
         <AccountMenu />
       </header>
       <aside className="side">
-        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat</button>
-        <button className={`item${screen.page === 'home' ? ' on' : ''}`} onClick={() => go('#/')}><Icon name="home" />Home</button>
-        <button className={`item${screen.page === 'usage' ? ' on' : ''}`} onClick={() => go('#/usage')}><Icon name="usage" />Usage</button>
+        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat<kbd>N</kbd></button>
+        {NAV.map((g) => (
+          <div key={g.group} className="nav-group">
+            <p className="group-name">{g.group}</p>
+            {g.items.map((i) => (
+              <button key={i.id} className={`item${screen.page === i.id ? ' on' : ''}`} onClick={() => go(`#/${i.id}`)} aria-current={screen.page === i.id ? 'page' : undefined}>
+                <Icon name={i.icon} />{i.label}
+                {i.id === 'inbox' && waiting > 0 && <span className="count">{waiting}</span>}
+              </button>
+            ))}
+          </div>
+        ))}
+        <div className="side-foot">
+          <button className="item"><Icon name="help" />Help and docs</button>
+          <div className="plan"><span className="plan-dot" /><span><b>Free</b> · Cloudflare, Neon, Groq</span></div>
+        </div>
       </aside>
       <main className="main">
         {screen.page === 'agent' && <AgentScreen kind={screen.kind} />}
+        {screen.page === 'home' && <Home />}
+        {screen.page === 'inbox' && <Inbox />}
+        {screen.page === 'mail' && <Mail />}
+        {screen.page === 'briefings' && <Briefings />}
+        {screen.page === 'runs' && <Runs />}
+        {screen.page === 'schedules' && <Schedules />}
+        {screen.page === 'contacts' && <Contacts />}
+        {screen.page === 'skills' && <Skills />}
+        {screen.page === 'connectors' && <Connectors />}
         {screen.page === 'usage' && <Usage />}
+        {screen.page === 'settings' && <Settings />}
         {import.meta.env.DEV && screen.page === 'moods' && (
           <div className="moods">
             {BILNIONS.map((b) => (

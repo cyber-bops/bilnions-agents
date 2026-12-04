@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 // The Bilnions: Zome's agents. Flat shapes with soft light on top, and eyes
 // that carry their feelings. Every one has its own silhouette and colour.
@@ -14,11 +14,19 @@ export const BILNIONS: Agent[] = [
   { kind: 'capsule', name: 'Buzz', role: 'Marketing', about: 'Writes posts, watches ads and tends the funnel.' },
 ]
 
+// Lit from the top left: a light, the body colour, and a deep tone where it turns away.
 const COLOR: Record<Kind, { base: string; light: string; dark: string }> = {
-  dome: { base: '#FF6A1F', light: '#FF9A5C', dark: '#E5530C' },
-  bean: { base: '#1FB36A', light: '#53D394', dark: '#129255' },
-  block: { base: '#1F1F23', light: '#4A4A52', dark: '#0E0E10' },
-  capsule: { base: '#FF5FCB', light: '#FF95DE', dark: '#E43FAF' },
+  dome: { base: '#FF6B2C', light: '#FFB27A', dark: '#D4440E' },
+  bean: { base: '#17B26A', light: '#7BE3AE', dark: '#08804A' },
+  block: { base: '#26262C', light: '#62626C', dark: '#0A0A0C' },
+  capsule: { base: '#FF5EC4', light: '#FFB3E8', dark: '#D3329A' },
+}
+// where the light catches each body
+const GLINT: Record<Kind, { x: number; y: number; rx: number; ry: number; r: number }> = {
+  dome: { x: 23, y: 22, rx: 7, ry: 3.6, r: -32 },
+  bean: { x: 21, y: 17, rx: 6, ry: 3.2, r: -38 },
+  block: { x: 20, y: 18, rx: 7, ry: 3.4, r: -30 },
+  capsule: { x: 27, y: 13, rx: 4.4, ry: 2.6, r: -24 },
 }
 
 // each body, and where its eyes sit
@@ -93,25 +101,41 @@ export function Bilnion({ agent, size = 40, mood = 'calm', look, active = false,
 
   const b = BODY[agent.kind]
   const c = COLOR[agent.kind]
-  const id = `g-${agent.kind}-${size}`
+  const g = GLINT[agent.kind]
+  const uid = useId().replace(/:/g, '')
   const l = look ?? eyesOn
   const shut = blink && mood !== 'happy' && mood !== 'sleepy'
+  const eyes = (cls: string, dy: number) => (
+    <g className={cls} style={{ transform: `translate(${l.x}px, ${l.y + dy}px)` }}>
+      <Eye mood={mood} cx={b.x - b.gap / 2} cy={b.y} side={-1} shut={shut} />
+      <Eye mood={mood} cx={b.x + b.gap / 2} cy={b.y} side={1} shut={shut} />
+    </g>
+  )
   const art = (
     <span className="body" style={{ animationDelay: `${delay}ms` }}>
       <span className="feel">
         <svg viewBox="4 4 56 56" aria-hidden="true">
           <defs>
-            <linearGradient id={id} x1="0" y1="0" x2="0.35" y2="1">
+            <radialGradient id={`f${uid}`} cx="0.34" cy="0.2" r="0.9">
               <stop offset="0" stopColor={c.light} />
-              <stop offset="0.55" stopColor={c.base} />
+              <stop offset="0.48" stopColor={c.base} />
               <stop offset="1" stopColor={c.dark} />
+            </radialGradient>
+            <linearGradient id={`s${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0.55" stopColor="#000" stopOpacity="0" />
+              <stop offset="1" stopColor="#000" stopOpacity=".16" />
             </linearGradient>
+            <radialGradient id={`g${uid}`}>
+              <stop offset="0" stopColor="#fff" stopOpacity=".75" />
+              <stop offset="1" stopColor="#fff" stopOpacity="0" />
+            </radialGradient>
           </defs>
-          <path d={b.d} fill={`url(#${id})`} />
-          <g className="eyes" style={{ transform: `translate(${l.x}px, ${l.y}px)` }}>
-            <Eye mood={mood} cx={b.x - b.gap / 2} cy={b.y} side={-1} shut={shut} />
-            <Eye mood={mood} cx={b.x + b.gap / 2} cy={b.y} side={1} shut={shut} />
-          </g>
+          <path d={b.d} fill={`url(#f${uid})`} />
+          <path d={b.d} fill={`url(#s${uid})`} />
+          <path d={b.d} className="rim" />
+          <ellipse cx={g.x} cy={g.y} rx={g.rx} ry={g.ry} fill={`url(#g${uid})`} transform={`rotate(${g.r} ${g.x} ${g.y})`} />
+          {eyes('eyes shade', 0.9)}
+          {eyes('eyes', 0)}
           {(mood === 'happy' || mood === 'love') && (
             <g className="cheeks">
               <ellipse cx={b.x - b.gap / 2 - 5} cy={b.y + 6} rx="3" ry="1.8" />
