@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { Crew } from './Crew'
+import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 
 function Logo() {
@@ -29,37 +30,6 @@ function read(): Screen {
   if (location.hash === '#/another') return { page: 'another' }
   if (import.meta.env.DEV && location.hash === '#/moods') return { page: 'moods' }
   return { page: 'home' }
-}
-
-function AgentScreen({ kind }: { kind: Kind }) {
-  const a = BILNIONS.find((b) => b.kind === kind)!
-  const [mood, setMood] = useState<Mood>('happy')
-  useEffect(() => {
-    const moods: Mood[] = ['calm', 'calm', 'curious', 'happy', 'calm']
-    let n = 0
-    const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
-    return () => window.clearInterval(t)
-  }, [kind])
-  return (
-    <section className="agent" key={kind}>
-      <header className="agent-head">
-        <Bilnion agent={a} size={96} mood={mood} />
-        <div>
-          <p className="eyebrow">{a.role}</p>
-          <h1>{a.name}</h1>
-          <p className="about">{a.about}</p>
-        </div>
-        <span className="status"><i />Idle</span>
-      </header>
-      <div className="agent-body">
-        <h2>Actions</h2>
-        <div className="empty">
-          <p className="empty-title">No actions yet</p>
-          <p>When {a.name} starts working, each step it takes shows up here, newest first.</p>
-        </div>
-      </div>
-    </section>
-  )
 }
 
 export default function App() {
