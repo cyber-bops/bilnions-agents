@@ -55,17 +55,22 @@ export async function handleResendEvent(d: Deps, ws: string, raw: string): Promi
 
   // the event carries the envelope; the text is fetched from Resend
   let text = data.text ?? ''
+  let why = ''
   const id = data.email_id ?? data.id
-  if (!text && id && d.env.RESEND_API_KEY) {
-    const r = await d.fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${d.env.RESEND_API_KEY}` } })
+  const key = d.env.RESEND_READ_KEY || d.env.RESEND_API_KEY
+  if (!text && id && key) {
+    const r = await d.fetch(`https://api.resend.com/emails/receiving/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${key}` } })
+    const body = (await r.json().catch(() => ({}))) as { text?: string; html?: string; message?: string }
     if (r.ok) {
-      const body = (await r.json().catch(() => ({}))) as { text?: string; html?: string }
       text = body.text ?? (body.html ?? '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    } else {
+      why = `Resend answered ${r.status}${body.message ? `: ${body.message}` : ''}`
+      console.error('could not read reply', id, why)
     }
-  }
+  } else if (!text) why = id ? 'no Resend key to read it with' : 'the event had no email id'
   const from = addr(data.from ?? '')
   const subject = data.subject ?? ''
-  const result = await file(d, ws, { to, from, subject, text: text || '(The reply could not be read. Open it in Resend.)' })
+  const result = await file(d, ws, { to, from, subject, text: text || `(The reply could not be read${why ? ` (${why})` : ''}. Open it in Resend.)` })
 
   // a copy to a person, always
   try {

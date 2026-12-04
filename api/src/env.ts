@@ -6,6 +6,9 @@ export type Env = {
   PLACES_API_KEY?: string
   // signing secret of the Resend webhook that delivers replies (whsec_…)
   RESEND_WEBHOOK_SECRET?: string
+  // a Full access Resend key, used only to read received replies (a Sending
+  // access key cannot); falls back to RESEND_API_KEY
+  RESEND_READ_KEY?: string
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string
   // outreach sends from here; replies come back to replies+<id>@REPLY_DOMAIN

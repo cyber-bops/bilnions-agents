@@ -563,3 +563,24 @@ describe('replies through Resend', () => {
     expect((await post(d, body, await sign(body, ts))).body.result).toBe('ignored')
   })
 })
+
+describe('reading replies', () => {
+  it('says why a reply could not be read, and uses the read key when set', async () => {
+    const SECRET = 'whsec_' + Buffer.from('another-test-signing-key-xx').toString('base64')
+    const now = new Date('2026-12-07T09:00:00Z'), ts = now.getTime() / 1000
+    const seen: string[] = []
+    const fetch = (async (u: any, i: any) => {
+      if (String(u).includes('/emails/receiving/')) { seen.push(i.headers.authorization); return new Response(JSON.stringify({ message: 'This API key is restricted to only send emails' }), { status: 401 }) }
+      return new Response(JSON.stringify({ id: 're_x' }), { headers: { 'content-type': 'application/json' } })
+    }) as typeof globalThis.fetch
+    const d = { ...makeDeps(fakeNet(), () => now, { RESEND_WEBHOOK_SECRET: SECRET, RESEND_READ_KEY: 'read-key' }), fetch }
+    const body = JSON.stringify({ type: 'email.received', data: { email_id: 'em_9', from: 'a@b.example', to: ['replies+5@reply.usezome.com'], subject: 'hi' } })
+    const key = await crypto.subtle.importKey('raw', Buffer.from(SECRET.slice(6), 'base64'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`m.${ts}.${body}`))).toString('base64')
+    const { makeApi } = await import('../src/api')
+    const r = await makeApi({ deps: () => d, later: async () => {} }).request('/api/inbound/resend', { method: 'POST', headers: { 'svix-id': 'm', 'svix-timestamp': String(ts), 'svix-signature': `v1,${sig}` }, body }, d.env)
+    expect(r.status).toBe(200)
+    expect(seen).toEqual(['Bearer read-key'])
+    expect((await sql<any>(`select body from messages where direction = 'in'`))[0].body).toContain('Resend answered 401: This API key is restricted')
+  })
+})
