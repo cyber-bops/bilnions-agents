@@ -1,0 +1,96 @@
+@font-face { font-family: 'Inter'; src: url('/fonts/Inter_18pt-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/fonts/Inter_18pt-SemiBold.ttf') format('truetype'); font-weight: 500 700; font-display: swap; }
+
+:root {
+  --ink: #0B0B0C;
+  --ink-2: #6B6B70;
+  --rule: #E9E9EB;
+  --hover: #F3F3F4;
+  --paper: #FFFFFF;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--ink); background: var(--paper); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+/* ---------- Shell ---------- */
+.shell { height: 100%; display: grid; grid-template-columns: 240px 1fr; grid-template-rows: 80px 1fr; }
+.top { grid-column: 1 / -1; display: grid; grid-template-columns: 240px 1fr; align-items: center; border-bottom: 1px solid var(--rule); }
+.brand { padding-left: 20px; display: flex; align-items: center; }
+.logo { width: 42px; height: 42px; display: block; }
+.logo path { fill: none; stroke: var(--ink); stroke-width: 3.4; }
+.crew { display: flex; align-items: center; gap: 14px; padding-left: 30px; }
+.side { border-right: 1px solid var(--rule); padding: 50px 24px; display: flex; flex-direction: column; gap: 6px; }
+.item { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 8px; border-radius: 10px; font-size: 18px; text-align: left; transition: background .15s; }
+.item svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.item:hover { background: var(--hover); }
+.item.on { background: var(--hover); }
+.main { min-width: 0; }
+
+/* ---------- Bilnions ---------- */
+.bilnion { position: relative; display: grid; place-items: center; outline: none; border-radius: 14px;
+  animation: arrive .7s cubic-bezier(.2,1.4,.4,1) both; }
+@keyframes arrive { from { opacity: 0; transform: translateY(-18px) scale(.6); } to { opacity: 1; transform: none; } }
+.bilnion .body { width: 100%; height: 100%; display: block; transform-origin: 50% 90%; }
+.bilnion svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.bilnion .eyes { transition: transform .18s ease-out; }
+.bilnion .eye { fill: #fff; transform-box: fill-box; transform-origin: center; transition: transform .07s; }
+.bilnion .eyes.shut .eye { transform: scaleY(.12); }
+
+/* four flat colours */
+.dome .fill { fill: #FF6A1F; }
+.bean .fill { fill: #21B46B; }
+.block .fill { fill: #1C1C1E; }
+.capsule .fill { fill: #FF5FCB; }
+
+/* each one moves its own way */
+.dome .body { animation: squash 2.6s cubic-bezier(.3,0,.3,1) infinite; }
+@keyframes squash { 0%, 55%, 100% { transform: translateY(0) scale(1, 1); } 62% { transform: scale(1.12, .86); } 72% { transform: translateY(-6px) scale(.94, 1.08); } 84% { transform: scale(1.05, .95); } }
+
+.bean .body { animation: wobble 3.4s ease-in-out infinite; }
+@keyframes wobble { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(7deg) translateY(-1px); } }
+
+.block .body { animation: tumble 4.2s cubic-bezier(.6,0,.3,1) infinite; transform-origin: 50% 50%; }
+@keyframes tumble { 0%, 70% { transform: rotate(0); } 82% { transform: rotate(-12deg) translateY(-3px); } 92% { transform: rotate(4deg); } 100% { transform: rotate(0); } }
+
+.capsule .body { animation: swing 2.8s ease-in-out infinite; transform-origin: 50% 0%; }
+@keyframes swing { 0%, 100% { transform: rotate(9deg); } 50% { transform: rotate(-9deg); } }
+
+/* hover: a springy squash; the open agent sits a little higher with a dot under it */
+.bilnion:hover .body, .bilnion:focus-visible .body { animation: boing .6s cubic-bezier(.3,1.6,.5,1); }
+@keyframes boing { 0% { transform: scale(1); } 25% { transform: scale(1.18, .8); } 55% { transform: translateY(-6px) scale(.9, 1.12); } 100% { transform: scale(1); } }
+.bilnion:focus-visible { outline: 2px solid #0A84FF; outline-offset: 4px; }
+.crew .bilnion::after { content: ''; position: absolute; bottom: -12px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--ink); opacity: 0; transform: scale(0); transition: opacity .2s, transform .25s cubic-bezier(.3,1.6,.5,1); }
+.crew .bilnion.active::after { opacity: 1; transform: scale(1); }
+
+/* busy: a dot circling the agent */
+.orbit { position: absolute; inset: -5px; animation: spin 1.1s linear infinite; pointer-events: none; }
+.orbit i { position: absolute; top: 0; left: 50%; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--ink); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* name card */
+.tip { position: absolute; top: calc(100% + 18px); left: 50%; transform: translate(-50%, -4px); opacity: 0; pointer-events: none;
+  background: var(--ink); color: #fff; border-radius: 10px; padding: 7px 10px; font-size: 12px; white-space: nowrap; line-height: 1.3;
+  display: flex; flex-direction: column; align-items: center; transition: opacity .15s, transform .15s; z-index: 5; }
+.tip b { font-weight: 600; font-size: 13px; }
+.bilnion:hover .tip, .bilnion:focus-visible .tip { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- An agent's screen ---------- */
+.agent { max-width: 920px; padding: 48px 56px; animation: open .35s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes open { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.agent-head { display: flex; align-items: center; gap: 28px; padding-bottom: 32px; border-bottom: 1px solid var(--rule); }
+.agent-head > div { flex: 1; }
+.eyebrow { margin: 0 0 4px; font-size: 13px; color: var(--ink-2); }
+.agent h1 { margin: 0; font-size: 32px; font-weight: 600; letter-spacing: -.02em; }
+.about { margin: 6px 0 0; font-size: 15px; color: var(--ink-2); }
+.status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 12px; border-radius: 99px; background: var(--hover); align-self: flex-start; }
+.status i { width: 7px; height: 7px; border-radius: 50%; background: #B4B4B8; }
+.agent h2 { font-size: 15px; font-weight: 600; margin: 32px 0 14px; }
+.empty { border: 1px dashed var(--rule); border-radius: 16px; padding: 40px; text-align: center; color: var(--ink-2); font-size: 14px; }
+.empty p { margin: 0; }
+.empty-title { color: var(--ink); font-weight: 600; font-size: 15px; margin-bottom: 4px !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bilnion, .bilnion .body, .orbit, .agent { animation: none !important; }
+  .bilnion .eyes { transition: none; }
+}
