@@ -9,6 +9,7 @@ type Approval = { id: number; run_id: number | null; kind: string; type: string;
 
 export type Decision = { ok: true; status: string } | { ok: false; error: string }
 
+const HOLD = 'Not sent automatically: approve this one yourself.'
 const STOP_LINE = 'If you would rather not hear from us again, reply "stop" and we will not write again.'
 
 export async function decide(d: Deps, ws: string, id: number, userId: number | null, approve: boolean): Promise<Decision> {
@@ -22,20 +23,28 @@ export async function decide(d: Deps, ws: string, id: number, userId: number | n
   let status = 'declined'
   let error: string | null = null
   if (approve && a.type === 'email') {
-    const r = await sendEmail(d, ws, a)
-    status = r.ok ? 'approved' : 'failed'
-    error = r.ok ? null : r.error
+    const r = await sendEmail(d, ws, a, userId === null)
+    // an automatic send that is refused waits for the person instead
+    status = r.ok ? 'approved' : r.error === HOLD ? 'pending' : 'failed'
+    error = r.ok || r.error === HOLD ? null : r.error
   } else if (approve) {
     status = 'approved'
   }
-  await d.sql(`update approvals set status = $2, error = $3 where id = $1`, [a.id, status, error])
+  await d.sql(`update approvals set status = $2, error = $3${status === 'pending' ? ', decided_at = null, decided_by = null' : ''} where id = $1`, [a.id, status, error])
   if (a.run_id) await settleRun(d, a.run_id)
+  if (status === 'pending') return { ok: false, error: HOLD }
   return status === 'failed' ? { ok: false, error: error ?? 'Sending failed' } : { ok: true, status }
 }
 
-async function sendEmail(d: Deps, ws: string, a: Approval): Promise<{ ok: true } | { ok: false; error: string }> {
+async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
   const p = a.payload as { contact_id: number; to: string; subject: string; body: string }
   const to = String(p.to).toLowerCase()
+  // sent without a person looking: only to an address with a known source,
+  // still on the contact the draft was written for
+  if (auto) {
+    const [ct] = await d.sql<{ email: string | null; email_source: string | null }>(`select email, email_source from contacts where workspace_id = $1 and id = $2`, [ws, p.contact_id])
+    if (!ct || !ct.email_source || (ct.email ?? '').toLowerCase() !== to) return { ok: false, error: HOLD }
+  }
   const [dnc] = await d.sql(`select 1 from do_not_contact where workspace_id = $1 and email = $2`, [ws, to])
   if (dnc) return { ok: false, error: `${to} asked not to be contacted.` }
 

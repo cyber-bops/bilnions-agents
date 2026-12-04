@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
-import { startRun, execute } from './runner'
+import { startRun, advance } from './runner'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
@@ -30,8 +30,8 @@ export function makeApi(w: Wiring) {
   app.post('/auth/code', async (c) => {
     const { email } = await c.req.json().catch(() => ({ email: '' }))
     try {
-      const r = await requestCode(c.get('d'), String(email ?? ''))
-      return r.ok ? c.json({ ok: true }) : c.json({ error: r.error }, 400)
+      const r = await requestCode(c.get('d'), String(email ?? ''), c.req.header('cf-connecting-ip') ?? null)
+      return r.ok ? c.json({ ok: true }) : c.json({ error: r.error }, r.error?.startsWith('Enter') ? 400 : 429)
     } catch (e) {
       return c.json({ error: `We could not send the code: ${(e as Error).message}` }, 502)
     }
@@ -107,35 +107,54 @@ export function makeApi(w: Wiring) {
     const [row] = await c.get('d').sql(`update agents set ${set.join(', ')} where workspace_id = $1 and kind = $2 returning *`, vals)
     return row ? c.json(row) : c.json({ error: 'No such agent.' }, 404)
   })
+  // Start a run; the dashboard then asks for one turn at a time with /advance.
+  // `thread` continues an earlier conversation.
   app.post('/agents/:kind/runs', async (c) => {
     const d = c.get('d'), wid = ws(c), kind = c.req.param('kind')
-    const { ask } = await c.req.json().catch(() => ({ ask: '' }))
-    const text = String(ask ?? '').trim()
+    const b = await c.req.json().catch(() => ({}))
+    const text = String(b.ask ?? '').trim()
     if (!text) return c.json({ error: 'Say what you want done.' }, 400)
     if (!KINDS.includes(kind)) return c.json({ error: 'No such agent.' }, 404)
     const [busy] = await d.sql(`select 1 from runs where workspace_id = $1 and kind = $2 and status = 'running'`, [wid, kind])
     if (busy) return c.json({ error: 'This agent is already working. Wait for it to finish.' }, 409)
-    const id = await startRun(d, wid, kind, text.slice(0, 4000), 'ask')
-    await w.later(c, execute(d, wid, id))
-    return c.json({ id }, 202)
+    try {
+      const id = await startRun(d, wid, kind, text.slice(0, 4000), 'ask', b.thread ? Number(b.thread) : null)
+      return c.json({ id }, 201)
+    } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+  })
+  app.post('/runs/:id/advance', async (c) => {
+    const status = await advance(c.get('d'), ws(c), Number(c.req.param('id')))
+    return status === 'missing' ? c.json({ error: 'No such run.' }, 404) : c.json({ status })
   })
 
   // runs
   app.get('/runs', async (c) => {
     const kind = c.req.query('kind') ?? null
-    const rows = await c.get('d').sql(
-      `select id, kind, trigger, ask, status, model, tokens_in, tokens_out, started_at, finished_at from runs
-        where workspace_id = $1 and ($2::text is null or kind = $2) order by started_at desc limit $3`,
-      [ws(c), kind, num(c.req.query('limit'), 50, 200)])
+    // threads=1: one row per conversation, its first ask, newest activity first
+    const rows = c.req.query('threads')
+      ? await c.get('d').sql(
+        `select t.id, t.kind, t.trigger, t.ask, l.status, t.started_at, l.started_at last_at, l.n
+           from runs t join lateral (select status, started_at, count(*) over () n from runs r where r.thread_id = t.id order by r.id desc limit 1) l on true
+          where t.workspace_id = $1 and t.id = t.thread_id and ($2::text is null or t.kind = $2) order by l.started_at desc limit $3`,
+        [ws(c), kind, num(c.req.query('limit'), 50, 200)])
+      : await c.get('d').sql(
+        `select id, kind, trigger, ask, status, model, thread_id, tokens_in, tokens_out, started_at, finished_at from runs
+          where workspace_id = $1 and ($2::text is null or kind = $2) order by started_at desc limit $3`,
+        [ws(c), kind, num(c.req.query('limit'), 50, 200)])
     return c.json(rows)
   })
   app.get('/runs/:id', async (c) => {
     const d = c.get('d'), id = Number(c.req.param('id'))
-    const [run] = await d.sql(`select * from runs where workspace_id = $1 and id = $2`, [ws(c), id])
-    if (!run) return c.json({ error: 'No such run.' }, 404)
-    const steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [id])
-    const approvals = await d.sql(`select id, type, title, detail, payload, status, error from approvals where run_id = $1 order by id`, [id])
-    return c.json({ ...run, steps, approvals })
+    const [one] = await d.sql<{ thread_id: number }>(`select thread_id from runs where workspace_id = $1 and id = $2`, [ws(c), id])
+    if (!one) return c.json({ error: 'No such run.' }, 404)
+    // the whole conversation this run belongs to
+    const runs = await d.sql<Record<string, any>>(
+      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at from runs where thread_id = $1 order by id`, [one.thread_id])
+    for (const r of runs) {
+      r.steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [r.id])
+      r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error from approvals where run_id = $1 order by id`, [r.id])
+    }
+    return c.json({ thread_id: Number(one.thread_id), runs })
   })
 
   // approvals
@@ -186,8 +205,8 @@ export function makeApi(w: Wiring) {
   const insertContact = async (d: Deps, w: string, x: ContactIn, source: string) => {
     const email = x.email && EMAIL_RE.test(x.email) ? x.email.toLowerCase() : null
     const rows = await d.sql<{ id: number }>(
-      `insert into contacts (workspace_id, business, name, email, phone, area, website, source) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing returning id`,
-      [w, x.business.slice(0, 200), x.name ?? null, email, x.phone ?? null, x.area ?? null, x.website ?? null, source])
+      `insert into contacts (workspace_id, business, name, email, email_source, phone, area, website, source) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing returning id`,
+      [w, x.business.slice(0, 200), x.name ?? null, email, email ? source : null, x.phone ?? null, x.area ?? null, x.website ?? null, source])
     return rows[0]?.id ?? null
   }
   app.post('/contacts', async (c) => {
@@ -279,16 +298,40 @@ export function makeApi(w: Wiring) {
     return rows.length ? c.json({ ok: true }) : c.json({ error: 'No such skill.' }, 404)
   })
 
+  // memory: what agents keep between runs (kind null: every agent)
+  app.get('/memories', async (c) => c.json(await c.get('d').sql(
+    `select m.id, m.kind, m.text, m.run_id, m.created_at from memories m where m.workspace_id = $1 order by m.created_at desc limit 500`, [ws(c)])))
+  app.post('/memories', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const text = String(b.text ?? '').trim()
+    if (!text) return c.json({ error: 'Write what to remember.' }, 400)
+    if (b.kind && !KINDS.includes(b.kind)) return c.json({ error: 'No such agent.' }, 400)
+    const [row] = await c.get('d').sql(`insert into memories (workspace_id, kind, text) values ($1, $2, $3) returning id, kind, text, run_id, created_at`, [ws(c), b.kind || null, text.slice(0, 500)])
+    return c.json(row, 201)
+  })
+  app.patch('/memories/:id', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const text = String(b.text ?? '').trim()
+    if (!text) return c.json({ error: 'Write what to remember.' }, 400)
+    const [row] = await c.get('d').sql(`update memories set text = $3 where workspace_id = $1 and id = $2 returning id, kind, text, run_id, created_at`, [ws(c), Number(c.req.param('id')), text.slice(0, 500)])
+    return row ? c.json(row) : c.json({ error: 'Not found.' }, 404)
+  })
+  app.delete('/memories/:id', async (c) => {
+    const rows = await c.get('d').sql(`delete from memories where workspace_id = $1 and id = $2 returning id`, [ws(c), Number(c.req.param('id'))])
+    return rows.length ? c.json({ ok: true }) : c.json({ error: 'Not found.' }, 404)
+  })
+
   // workspace settings
   app.get('/settings', async (c) => {
-    const [row] = await c.get('d').sql(`select id, name, sending_domain, time_zone from workspaces where id = $1`, [ws(c)])
+    const [row] = await c.get('d').sql(`select id, name, sending_domain, time_zone, brief from workspaces where id = $1`, [ws(c)])
     const e = c.get('d').env
     return c.json({ ...row, from_address: e.FROM_ADDRESS, reply_domain: e.REPLY_DOMAIN, forward_to: e.FORWARD_TO })
   })
   app.patch('/settings', async (c) => {
     const b = await c.req.json().catch(() => ({}))
-    if (!b.name?.trim()) return c.json({ error: 'Add a name.' }, 400)
-    const [row] = await c.get('d').sql(`update workspaces set name = $2 where id = $1 returning id, name`, [ws(c), String(b.name).trim().slice(0, 80)])
+    if (b.name !== undefined && !String(b.name).trim()) return c.json({ error: 'Add a name.' }, 400)
+    const [row] = await c.get('d').sql(`update workspaces set name = coalesce($2, name), brief = coalesce($3, brief) where id = $1 returning id, name, brief`,
+      [ws(c), b.name === undefined ? null : String(b.name).trim().slice(0, 80), b.brief === undefined ? null : String(b.brief).slice(0, 6000)])
     return c.json(row)
   })
 

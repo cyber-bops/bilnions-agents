@@ -2,7 +2,7 @@ import { neon } from '@neondatabase/serverless'
 import type { Context } from 'hono'
 import type { Deps, Env, Sql } from './env'
 import { makeApi } from './api'
-import { runDueAgents, failStuckRuns } from './schedule'
+import { runDueAgents, resumeRuns } from './schedule'
 import { runDueBriefings } from './briefing'
 import { receive, threadId } from './inbound'
 
@@ -23,7 +23,7 @@ export default {
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {
     const d = deps(env)
     ctx.waitUntil((async () => {
-      await failStuckRuns(d, env.WORKSPACE)
+      await resumeRuns(d, env.WORKSPACE)
       await runDueBriefings(d, env.WORKSPACE)
       await runDueAgents(d, env.WORKSPACE)
     })())

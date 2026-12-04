@@ -1,6 +1,6 @@
 import type { Deps } from './env'
 import { lagos, LAGOS_OFFSET_MIN } from './util'
-import { startRun, execute } from './runner'
+import { startRun, execute, advance } from './runner'
 
 // Schedules are the presets the dashboard offers, read in Lagos time:
 //   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
@@ -61,12 +61,17 @@ export async function runDueAgents(d: Deps, ws: string): Promise<number[]> {
   return started
 }
 
-// A run still "running" after 15 minutes lost its worker; say so.
-export async function failStuckRuns(d: Deps, ws: string): Promise<number> {
-  const cutoff = new Date(d.now().getTime() - 15 * 60_000)
-  const rows = await d.sql<{ id: number }>(
-    `update runs set status = 'failed', error = 'The run stopped before it finished', finished_at = $3
-       where workspace_id = $1 and status = 'running' and started_at < $2 returning id`, [ws, cutoff, d.now()])
-  for (const r of rows) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run stopped before it finished', 'failed')`, [r.id])
-  return rows.length
+// Runs the browser stopped driving (the tab closed) are carried on here; a run
+// still going after 30 minutes is stopped.
+export async function resumeRuns(d: Deps, ws: string): Promise<{ resumed: number; failed: number }> {
+  const now = d.now().getTime()
+  const old = await d.sql<{ id: number }>(
+    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3, messages = null
+       where workspace_id = $1 and status = 'running' and started_at < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
+  for (const r of old) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run took too long and was stopped', 'failed')`, [r.id])
+  const idle = await d.sql<{ id: number }>(
+    `select id from runs where workspace_id = $1 and status = 'running' and coalesce(touched_at, started_at) < $2 and (lock_until is null or lock_until < $3) order by id limit 5`,
+    [ws, new Date(now - 60_000), d.now()])
+  for (const r of idle) await execute(d, ws, Number(r.id))
+  return { resumed: idle.length, failed: old.length }
 }

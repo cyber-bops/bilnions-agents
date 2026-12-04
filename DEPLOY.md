@@ -11,7 +11,8 @@ through `wrangler secret put`, which asks for them.
 ## 1. Database (Neon)
 
 1. In the Neon console, open the **Bilnions** project and go to the **SQL Editor**.
-2. Paste in all of `api/migrations/0001_init.sql` and run it. This creates the
+2. Paste in all of `api/migrations/0001_init.sql` and run it, then do the same
+   with `0002_memory_threads.sql` (and any later numbered files, in order). This creates the
    tables, the Zome workspace and the four agents. It is safe to run twice.
 3. Copy the connection string (Dashboard → Connect). You need it in step 3.
 

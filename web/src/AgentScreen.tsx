@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type RunRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
+import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
 import { ApprovalItem, Rich } from './Approval'
 
 export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
@@ -55,7 +55,7 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (id: string
 const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'Google Places': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
 const SCHEDULES = ['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask']
 
-function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p: Partial<AgentRow>) => void; kind: Kind; runs: RunRow[] | null; current: number | null }) {
+function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p: Partial<AgentRow>) => void; kind: Kind; runs: ThreadRow[] | null; current: number | null }) {
   const [tab, setTab] = useState<'agent' | 'settings'>('agent')
   const [instr, setInstr] = useState(agent.instructions)
   const [task, setTask] = useState(agent.standing_task)
@@ -92,14 +92,14 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
               <ul className="rows skills">{skills.map((s) => <li key={s.id}><Icon name="bolt" className="ic sk" /><span>{s.name}</span>{!s.kind && <span className="off-note">All agents</span>}</li>)}</ul>
             ) : <p className="note">No skills yet. <a href="#/skills">Write one</a> to teach {agent.name} how you like things done.</p>}
           </Fold>
-          <Fold title="Recent runs" count={runs?.length ?? 0}>
+          <Fold title="Conversations" count={runs?.length ?? 0}>
             {runs?.length ? (
               <ul className="rows runs-mini">
                 {runs.slice(0, 8).map((r) => (
-                  <li key={r.id} className={r.id === current ? 'on' : ''}><a href={`#/agent/${slug}/${r.id}`}><span className={`sdot ${r.status}`} /><span className="grow ell">{r.ask}</span><span className="mute small">{ago(r.started_at)}</span></a></li>
+                  <li key={r.id} className={r.id === current ? 'on' : ''}><a href={`#/agent/${slug}/${r.id}`}><span className={`sdot ${r.status}`} /><span className="grow ell">{r.ask}</span><span className="mute small">{ago(r.last_at)}</span></a></li>
                 ))}
               </ul>
-            ) : <p className="note">No runs yet.</p>}
+            ) : <p className="note">No conversations yet.</p>}
           </Fold>
         </>
       ) : (
@@ -134,13 +134,38 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
 
 // Ideas for a first ask, matched to what each agent can do today.
 const STARTERS: Record<Kind, string[]> = {
-  dome: ['Find private clinics in Lekki and draft a first email to each one with an email address.', 'Which contacts replied, and what should I say back?'],
-  bean: ['Which contacts have we not followed up with?', 'Summarise where our contacts stand.'],
+  dome: ['Find private clinics in Lekki, find their email addresses on their websites, and draft a first email to each.', 'Who has replied, and what should I say back?'],
+  bean: ['Which contacts have we emailed but not heard back from? Draft a short follow-up for each.', 'Summarise where our contacts stand.'],
   block: ['What do you need from me to start reconciling payouts?'],
   capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
 }
 
-export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null }) {
+function RunView({ r, a, modelOf, live, onChange }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => (typeof MODELS)[number]; live: boolean; onChange: () => void }) {
+  const pending = r.approvals.filter((x) => x.status === 'pending').length
+  return (
+    <div className="run">
+      <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span></div>
+      <p className="ask">{r.ask}</p>
+      <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
+      <ol className="steps">
+        {r.steps.map((st, i) => (
+          <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>
+        ))}
+        {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
+      </ol>
+      {r.status === 'failed' && <p className="err" role="alert">This run stopped: {r.error}</p>}
+      {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
+      {r.approvals.length > 0 && (
+        <section className="drafts">
+          <p className="group-name">{pending ? `Drafts for your approval · ${pending} waiting` : 'Drafts'}</p>
+          <ul className="list inbox">{r.approvals.map((x) => <ApprovalItem key={x.id} a={x} showAgent={false} onDone={onChange} />)}</ul>
+        </section>
+      )}
+    </div>
+  )
+}
+
+export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new' | null }) {
   const a = BILNIONS.find((b) => b.kind === kind)!
   const slug = a.name.toLowerCase()
   const agents = useApi<AgentRow[]>('/agents')
@@ -155,12 +180,35 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null 
     catch (e) { setAgent(before); setSaveErr((e as Error).message) }
   }
 
-  const runs = useApi<RunRow[]>(`/runs?kind=${kind}&limit=20`, 15_000)
-  const current = runId ?? runs.data?.[0]?.id ?? null
+  // the conversation on screen: the one in the address, else the latest
+  const threads = useApi<ThreadRow[]>(`/runs?kind=${kind}&threads=1&limit=30`, 15_000)
+  const current = runId === 'new' ? null : runId ?? threads.data?.[0]?.id ?? null
   const [poll, setPoll] = useState<number | undefined>(undefined)
-  const run = useApi<RunDetail>(current ? `/runs/${current}` : null, poll)
-  const live = run.data?.status === 'running'
-  useEffect(() => { setPoll(live ? 2000 : undefined); if (!live && run.data) { runs.reload(); refreshHome() } }, [live])
+  const thread = useApi<{ thread_id: number; runs: RunDetail[] }>(current ? `/runs/${current}` : null, poll)
+  const runs = thread.data?.runs ?? []
+  const last = runs[runs.length - 1]
+  const live = last?.status === 'running'
+
+  // Drive a running run one turn at a time. If this tab closes, the
+  // scheduler carries it on.
+  const driving = useRef<number | null>(null)
+  useEffect(() => {
+    if (!live || !last || driving.current === last.id) return
+    const id = last.id
+    driving.current = id
+    let stop = false
+    ;(async () => {
+      for (let i = 0; i < 12 && !stop; i++) {
+        const r = await api<{ status: string }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error' }))
+        thread.reload()
+        if (r.status !== 'running') break
+      }
+      driving.current = null
+      threads.reload(); refreshHome()
+    })()
+    return () => { stop = true }
+  }, [live, last?.id])
+  useEffect(() => { setPoll(live ? 3000 : undefined) }, [live])
 
   const home = useHome()
   const need = needs(home, kind)
@@ -171,13 +219,17 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null 
     if (!text.trim()) return
     setSending(true); setErr(null)
     try {
-      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text } })
+      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text, thread: thread.data?.thread_id ?? null } })
       setAsk('')
-      location.hash = `#/agent/${slug}/${r.id}`
-      runs.reload(); refreshHome()
+      const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
+      if (location.hash === to) thread.reload(); else location.hash = to
+      threads.reload(); refreshHome()
     } catch (e) { setErr((e as Error).message) }
     setSending(false)
   }
+
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs.length, last?.steps.length, last?.status])
 
   const [mood, setMood] = useState<Mood>('happy')
   useEffect(() => {
@@ -188,20 +240,20 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null 
     return () => window.clearInterval(t)
   }, [kind, live])
   const modelOf = (id?: string) => MODELS.find((m) => m.id === id) ?? MODELS[0]
-  const r = run.data
-  const pending = r?.approvals.filter((x) => x.status === 'pending').length ?? 0
+  const fresh = !current
 
   return (
     <div className="workspace" key={kind}>
       <section className="chat">
         <div className="thread">
-        <div className="hero">
-          <Bilnion agent={a} size={72} mood={mood} />
-          <h1>{a.name}</h1>
-          <p className="about">{agent?.about ?? a.about}</p>
-          <div className="dots">
-            {CONFIG[kind].connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}
+        <div className={`hero${fresh ? '' : ' small'}`}>
+          <Bilnion agent={a} size={fresh ? 72 : 44} mood={mood} />
+          <div>
+            <h1>{a.name}</h1>
+            <p className="about">{agent?.about ?? a.about}</p>
           </div>
+          {fresh && <div className="dots">{CONFIG[kind].connectors.slice(0, 5).map((c) => <Dot key={c.name} c={c} />)}</div>}
+          {!fresh && <a className="btn ghost newc" href={`#/agent/${slug}/new`}><Icon name="plus" />New chat</a>}
         </div>
 
         {need > 0 && (
@@ -215,46 +267,26 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | null 
           </div>
         )}
 
-        {runs.error && <p className="err" role="alert">{runs.error}</p>}
-        {runs.data && !runs.data.length && !current && (
+        {(threads.error || thread.error) && <p className="err" role="alert">{threads.error ?? thread.error}</p>}
+        {fresh && threads.data && (
           <div className="starters">
             <p className="group-name">Try asking</p>
             {STARTERS[kind].map((s) => <button key={s} className="starter" onClick={() => send(s)} disabled={sending}><Icon name="up" />{s}</button>)}
           </div>
         )}
 
-        {r && (
-          <div className="run" key={r.id}>
-            <div className="you"><span className="me">{r.trigger === 'schedule' ? <Icon name="clock" /> : 'Y'}</span><b>{r.trigger === 'schedule' ? 'On schedule' : 'You'}</b><span className="mute small">{ago(r.started_at)}</span></div>
-            <p className="ask">{r.ask}</p>
-            <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
-            <ol className="steps">
-              {r.steps.map((st, i) => (
-                <li key={i} className={st.state}>
-                  <Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}
-                </li>
-              ))}
-              {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
-            </ol>
-            {r.status === 'failed' && <p className="err" role="alert">This run stopped: {r.error}</p>}
-            {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
-            {r.approvals.length > 0 && (
-              <section className="drafts">
-                <p className="group-name">{pending ? `Drafts for your approval · ${pending} waiting` : 'Drafts'}</p>
-                <ul className="list inbox">{r.approvals.map((x) => <ApprovalItem key={x.id} a={x} showAgent={false} onDone={() => run.reload()} />)}</ul>
-              </section>
-            )}
-          </div>
-        )}
+        {runs.map((r) => <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} onChange={() => { thread.reload(); refreshHome() }} />)}
+        <div ref={end} className="thread-end" />
 
         <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask) }}>
-          <input value={ask} onChange={(e) => setAsk(e.target.value)} placeholder={live ? `${a.name} is working…` : `Ask ${a.name} to do something…`} aria-label={`Message ${a.name}`} disabled={sending || live} />
+          <input value={ask} onChange={(e) => setAsk(e.target.value)} aria-label={`Message ${a.name}`} disabled={sending || live}
+            placeholder={live ? `${a.name} is working…` : fresh ? `Ask ${a.name} to do something…` : `Reply to ${a.name}…`} />
           <button disabled={sending || live || !ask.trim()} aria-label="Send"><Icon name="up" /></button>
         </form>
         {(err || saveErr) && <p className="err composer-err" role="alert">{err ?? saveErr}</p>}
         </div>
       </section>
-      {agent ? <Panel agent={agent} save={save} kind={kind} runs={runs.data} current={current} /> : <aside className="panel" aria-busy="true" />}
+      {agent ? <Panel agent={agent} save={save} kind={kind} runs={threads.data} current={thread.data?.thread_id ?? null} /> : <aside className="panel" aria-busy="true" />}
     </div>
   )
 }

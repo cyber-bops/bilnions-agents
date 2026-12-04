@@ -13,9 +13,30 @@ export const SESSION_DAYS = 30
 
 export type User = { id: number; email: string; name: string | null; workspace_id: string }
 
-export async function requestCode(d: Deps, emailIn: string): Promise<{ ok: boolean; error?: string }> {
+// Limits on asking for codes, the same for every address so they reveal
+// nothing: one a minute and five an hour per address, twenty an hour per IP.
+// With five wrong tries per code, that is at most 25 guesses an hour.
+async function limited(d: Deps, email: string, ip: string | null): Promise<string | null> {
+  const now = d.now().getTime()
+  const [e] = await d.sql<{ minute: string; hour: string }>(
+    `select count(*) filter (where at > $2) as minute, count(*) as hour from code_requests where email = $1 and at > $3`,
+    [email, new Date(now - 60_000), new Date(now - 3_600_000)])
+  if (Number(e.minute) >= 1) return 'A code was sent a moment ago. Wait a minute before asking again.'
+  if (Number(e.hour) >= 5) return 'Too many codes asked for. Try again in an hour.'
+  if (ip) {
+    const [i] = await d.sql<{ n: string }>(`select count(*) n from code_requests where ip = $1 and at > $2`, [ip, new Date(now - 3_600_000)])
+    if (Number(i.n) >= 20) return 'Too many codes asked for. Try again in an hour.'
+  }
+  await d.sql(`insert into code_requests (email, ip, at) values ($1, $2, $3)`, [email, ip, d.now()])
+  await d.sql(`delete from code_requests where at < $1`, [new Date(now - 86_400_000)])
+  return null
+}
+
+export async function requestCode(d: Deps, emailIn: string, ip: string | null = null): Promise<{ ok: boolean; error?: string }> {
   const email = emailIn.trim().toLowerCase()
   if (!EMAIL_RE.test(email)) return { ok: false, error: 'Enter a valid email address.' }
+  const wait = await limited(d, email, ip)
+  if (wait) return { ok: false, error: wait }
   // the same answer either way, so the form does not reveal who may sign in
   if (!recipients(d).includes(email)) return { ok: true }
   const code = sixDigits()

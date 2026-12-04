@@ -4,7 +4,7 @@ import { CONFIG } from './config'
 import { Icon } from './icons'
 import { Dot } from './AgentScreen'
 import { ApprovalItem } from './Approval'
-import { api, useApi, useHome, needs, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow } from './api'
+import { api, useApi, useHome, needs, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory } from './api'
 
 // Every page but an agent's workspace, each reading the API. Nothing here is
 // made up: until something happens, a page says so.
@@ -469,6 +469,69 @@ export function Settings() {
           <div><button className="btn primary">Save</button></div>
         </form>
       )}
+    </Page>
+  )
+}
+
+// What every agent reads before it works: the company brief, written by the
+// person, and the facts the agents (or the person) asked to keep.
+export function Knowledge() {
+  const settings = useApi<{ brief: string }>('/settings')
+  const mem = useApi<Memory[]>('/memories')
+  const [brief, setBrief] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [kind, setKind] = useState<Kind | ''>('')
+  const [text, setText] = useState('')
+  const [who, setWho] = useState<Kind | ''>('')
+  const saveBrief = async () => {
+    try { await api('/settings', { method: 'PATCH', body: { brief } }); setMsg('Saved. Every agent reads it from the next run.'); settings.reload(); setBrief(null) } catch (e) { setMsg((e as Error).message) }
+  }
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try { await api('/memories', { body: { text, kind: who || null } }); setText(''); mem.reload() } catch (err) { setMsg((err as Error).message) }
+  }
+  const edit = async (m: Memory, t: string) => { if (t.trim() && t !== m.text) { await api(`/memories/${m.id}`, { method: 'PATCH', body: { text: t } }).catch(() => {}); mem.reload() } }
+  const remove = async (m: Memory) => { await api(`/memories/${m.id}`, { method: 'DELETE' }).catch(() => {}); mem.reload() }
+  const list = (mem.data ?? []).filter((m) => !kind || m.kind === kind || m.kind === null)
+  return (
+    <Page title="Knowledge" desc="What the agents know before they start: the brief about Zome, and what they have been asked to remember.">
+      <section className="sec brief">
+        <div className="block-head"><h2>About Zome</h2><span className="mute small">Every agent reads this</span></div>
+        {!settings.data ? <Loading error={settings.error} /> : (
+          <>
+            <textarea value={brief ?? settings.data.brief} onChange={(e) => setBrief(e.target.value)} placeholder="What Zome does, who it is for, what to offer, how to write." />
+            <div className="row-actions">{msg && <span className="note">{msg}</span>}<span className="grow" /><button className="btn primary" disabled={brief === null || brief === settings.data.brief} onClick={saveBrief}>Save brief</button></div>
+          </>
+        )}
+      </section>
+      <section className="sec">
+        <div className="block-head"><h2>Memory</h2><span className="mute small">{mem.data ? `${mem.data.length} ${mem.data.length === 1 ? 'fact' : 'facts'}` : ''}</span></div>
+        <form className="inline-form card" onSubmit={add}>
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Add something to remember, e.g. Never email clinics on Sundays" />
+          <select value={who} onChange={(e) => setWho(e.target.value as Kind | '')} aria-label="Who remembers it" style={{ flex: '0 0 150px' }}>
+            <option value="">Every agent</option>{BILNIONS.map((b) => <option key={b.kind} value={b.kind}>{b.name}</option>)}
+          </select>
+          <button className="btn primary" disabled={!text.trim()}>Remember</button>
+        </form>
+        <div className="filters">
+          <button className={`chip-f${!kind ? ' on' : ''}`} onClick={() => setKind('')}>All</button>
+          {BILNIONS.map((b) => <button key={b.kind} className={`chip-f${kind === b.kind ? ' on' : ''}`} onClick={() => setKind(b.kind)}>{b.name}</button>)}
+        </div>
+        {!mem.data ? <Loading error={mem.error} /> : list.length ? (
+          <ul className="list mem">
+            {list.map((m) => (
+              <li key={m.id}>
+                <span className="who-tag">{m.kind ? <><Bilnion agent={agent(m.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(m.kind).name}</> : 'Every agent'}</span>
+                <div className="grow">
+                  <input defaultValue={m.text} onBlur={(e) => edit(m, e.target.value)} aria-label="Fact" />
+                  <span className="mute">{m.run_id && m.kind ? <a className="plain" href={`#/agent/${slug(m.kind)}/${m.run_id}`}>Learned in a run</a> : 'Added by you'} · {ago(m.created_at)}</span>
+                </div>
+                <button className="btn ghost x" onClick={() => remove(m)} aria-label="Forget this"><Icon name="x" /></button>
+              </li>
+            ))}
+          </ul>
+        ) : <Empty icon="book" title="Nothing remembered yet" text="When you tell an agent a lasting preference, it keeps it here. You can add, change or remove anything." />}
+      </section>
     </Page>
   )
 }

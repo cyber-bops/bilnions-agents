@@ -69,8 +69,10 @@ export const needs = (h: Home | null, k: Kind) => (h?.attention[k]?.approvals ??
 
 // --- shapes ----------------------------------------------------------------
 export type AgentRow = { kind: Kind; name: string; role: string; about: string; model: string; instructions: string; standing_task: string; schedule: string; daily_limit: number; approvals: boolean; enabled: boolean; last_scheduled_at: string | null }
-export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; status: 'running' | 'waiting' | 'done' | 'failed'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
+export type RunRow = { id: number; kind: Kind; trigger: 'ask' | 'schedule'; ask: string; thread_id?: number; status: 'running' | 'waiting' | 'done' | 'failed'; model?: string; tokens_in?: number; tokens_out?: number; started_at: string; finished_at: string | null }
 export type Approval = { id: number; run_id: number | null; kind: Kind; type: 'email' | 'post'; title: string; detail: string; payload: any; status: string; error: string | null; created_at?: string }
+export type ThreadRow = { id: number; kind: Kind; trigger: string; ask: string; status: RunRow['status']; started_at: string; last_at: string; n: number }
+export type Memory = { id: number; kind: Kind | null; text: string; run_id: number | null; created_at: string }
 export type RunDetail = RunRow & { answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
 export type Contact = { id: number; name: string | null; business: string; email: string | null; phone: string | null; area: string | null; website: string | null; stage: string; source: string; last_touch_at: string | null; created_at: string }
 export type Message = { id: number; direction: 'in' | 'out'; contact_id: number | null; business: string | null; from_addr: string; to_addr: string; subject: string; body: string; created_at: string }

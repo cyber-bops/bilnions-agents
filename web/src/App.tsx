@@ -4,7 +4,7 @@ import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 import { Usage } from './Usage'
-import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings } from './pages'
+import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings, Knowledge } from './pages'
 import { Icon } from './icons'
 import { SignIn } from './SignIn'
 import { api, useHome, whenSignedOut } from './api'
@@ -31,6 +31,7 @@ const NAV = [
     { id: 'contacts', label: 'Contacts', icon: 'users' },
   ] },
   { group: 'Build', items: [
+    { id: 'knowledge', label: 'Knowledge', icon: 'book' },
     { id: 'skills', label: 'Skills', icon: 'bolt' },
     { id: 'connectors', label: 'Connectors', icon: 'plug' },
   ] },
@@ -44,12 +45,12 @@ const PAGES = NAV.flatMap((g) => g.items.map((i) => i.id)) as PageId[]
 
 // The screen is kept in the address (#/inbox, #/agent/scout), so a refresh
 // or a shared link opens the same place.
-type Screen = { page: PageId } | { page: 'agent'; kind: Kind; run: number | null } | { page: 'moods' }
+type Screen = { page: PageId } | { page: 'agent'; kind: Kind; run: number | 'new' | null } | { page: 'moods' }
 
 function read(): Screen {
-  const m = location.hash.match(/^#\/agent\/(\w+)(?:\/(\d+))?/)
+  const m = location.hash.match(/^#\/agent\/(\w+)(?:\/(\d+|new))?/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
-  if (a) return { page: 'agent', kind: a.kind, run: m[2] ? Number(m[2]) : null }
+  if (a) return { page: 'agent', kind: a.kind, run: m[2] === 'new' ? 'new' : m[2] ? Number(m[2]) : null }
   const p = location.hash.replace(/^#\/?/, '') as PageId
   if (PAGES.includes(p)) return { page: p }
   if (import.meta.env.DEV && p === ('moods' as PageId)) return { page: 'moods' }
@@ -92,7 +93,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         <AccountMenu email={email} onSignOut={onSignOut} />
       </header>
       <aside className="side">
-        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}`)}><Icon name="plus" />New chat<kbd>N</kbd></button>
+        <button className="newchat" onClick={() => go(`#/agent/${slug(open ?? 'dome')}/new`)}><Icon name="plus" />New chat<kbd>N</kbd></button>
         {NAV.map((g) => (
           <div key={g.group} className="nav-group">
             <p className="group-name">{g.group}</p>
@@ -117,6 +118,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         {screen.page === 'runs' && <Runs />}
         {screen.page === 'schedules' && <Schedules />}
         {screen.page === 'contacts' && <Contacts />}
+        {screen.page === 'knowledge' && <Knowledge />}
         {screen.page === 'skills' && <Skills />}
         {screen.page === 'connectors' && <Connectors />}
         {screen.page === 'usage' && <Usage />}

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import pg from 'pg'
 import type { Deps, Env, Sql } from '../src/env'
 import { makeApi } from '../src/api'
@@ -12,7 +12,8 @@ export const sql: Sql = async (text, params = []) => (await pool.query(text, par
 
 export async function fresh() {
   await pool.query('drop schema if exists public cascade; create schema public;')
-  await pool.query(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url).pathname, 'utf8') as string)
+  const dir = new URL('../migrations/', import.meta.url).pathname
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) await pool.query(readFileSync(dir + f, 'utf8'))
 }
 
 export const ENV: Env = {
@@ -25,13 +26,14 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string> } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
   const f = (async (input: any, init: any = {}) => {
     const url = String(input)
-    const body = init.body ? JSON.parse(init.body) : null
+    let body: any = null
+    try { body = init.body ? JSON.parse(init.body) : null } catch { body = init.body }
     calls.push({ url, body, headers: init.headers ?? {} })
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
     if (url.includes('api.groq.com')) {
@@ -42,7 +44,8 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     }
     if (url.includes('api.resend.com')) return opts.resendFails ? json({ message: 'domain not verified' }, 403) : json({ id: `re_${++n}` })
     if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
-    return json({ error: 'unexpected host' }, 599)
+    if (opts.sites && url in opts.sites) return new Response(opts.sites[url], { headers: { 'content-type': 'text/html' } })
+    return new Response('not found', { status: 404 })
   }) as typeof fetch
   return { fetch: f, calls, sent: () => calls.filter((c) => c.url.includes('resend')).map((c) => c.body) }
 }
