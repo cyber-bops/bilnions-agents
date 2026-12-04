@@ -9,6 +9,7 @@ import { contactsFromCsv, type ContactIn } from './csv'
 import { EMAIL_RE } from './util'
 import { listModels } from './groq'
 import { compose } from './compose'
+import { activeGoals, withProgress, usedThisMonth, METRICS, type Goal } from './goals'
 import { verifySvix, handleResendEvent } from './resend-inbound'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
@@ -92,7 +93,9 @@ export function makeApi(w: Wiring) {
         (select r.id from runs r where r.workspace_id = a.workspace_id and r.kind = a.kind and r.status = 'failed' and r.started_at >= $2 order by r.id desc limit 1) failed_run
        from agents a where a.workspace_id = $1`, [w, since(1)])
     const recent = await d.sql(`select id, kind, trigger, ask, status, started_at, finished_at from runs where workspace_id = $1 order by started_at desc limit 6`, [w])
+    const goals = await activeGoals(d, w)
     return c.json({
+      goals,
       stats: { waiting: +s.waiting, runsToday: +s.runs_today, sentWeek: +s.sent_week, repliesWeek: +s.replies_week },
       attention: Object.fromEntries(attention.map((a) => [a.kind, { approvals: +a.n, failed: +a.failed, failedRun: a.failed_run ? Number(a.failed_run) : null }])),
       recent,
@@ -104,7 +107,9 @@ export function makeApi(w: Wiring) {
 
   // agents
   app.get('/agents', async (c) => {
-    const rows = await c.get('d').sql(`select kind, name, role, about, model, instructions, standing_task, schedule, daily_limit, approvals, enabled, last_scheduled_at from agents where workspace_id = $1 order by array_position(array['dome','bean','block','capsule'], kind)`, [ws(c)])
+    const d = c.get('d')
+    const rows = await d.sql<Record<string, any>>(`select kind, name, role, about, model, instructions, standing_task, schedule, daily_limit, approvals, enabled, last_scheduled_at, monthly_budget from agents where workspace_id = $1 order by array_position(array['dome','bean','block','capsule'], kind)`, [ws(c)])
+    for (const r of rows) r.used_this_month = await usedThisMonth(d, ws(c), r.kind)
     return c.json(rows)
   })
   app.patch('/agents/:kind', async (c) => {
@@ -123,6 +128,7 @@ export function makeApi(w: Wiring) {
       put('schedule', b.schedule)
     }
     if (b.daily_limit !== undefined) { const n = Number(b.daily_limit); if (!Number.isInteger(n) || n < 0 || n > 500) return c.json({ error: 'The daily limit must be 0 to 500.' }, 400); put('daily_limit', n) }
+    if (b.monthly_budget !== undefined) { const n = Number(b.monthly_budget); if (!Number.isInteger(n) || n < 0 || n > 100_000_000) return c.json({ error: 'The budget must be 0 (no limit) to 100,000,000 tokens.' }, 400); put('monthly_budget', n) }
     if (b.approvals !== undefined) put('approvals', !!b.approvals)
     if (b.enabled !== undefined) put('enabled', !!b.enabled)
     if (!set.length) return c.json({ error: 'Nothing to change.' }, 400)
@@ -171,7 +177,7 @@ export function makeApi(w: Wiring) {
     if (!one) return c.json({ error: 'No such run.' }, 404)
     // the whole conversation this run belongs to
     const runs = await d.sql<Record<string, any>>(
-      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at from runs where thread_id = $1 order by id`, [one.thread_id])
+      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at, plan, review, rating, rating_note from runs where thread_id = $1 order by id`, [one.thread_id])
     for (const r of runs) {
       r.steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [r.id])
       r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error from approvals where run_id = $1 order by id`, [r.id])
@@ -327,6 +333,47 @@ export function makeApi(w: Wiring) {
   app.delete('/skills/:id', async (c) => {
     const rows = await c.get('d').sql(`delete from skills where workspace_id = $1 and id = $2 returning id`, [ws(c), Number(c.req.param('id'))])
     return rows.length ? c.json({ ok: true }) : c.json({ error: 'No such skill.' }, 404)
+  })
+
+  // 👍 / 👎 on a run; a 👎 with a note becomes something the agent remembers
+  app.post('/runs/:id/rate', async (c) => {
+    const d = c.get('d'), b = await c.req.json().catch(() => ({}))
+    const rating = Number(b.rating)
+    if (rating !== 1 && rating !== -1) return c.json({ error: 'Rate it good (1) or not good (-1).' }, 400)
+    const note = String(b.note ?? '').trim().slice(0, 500)
+    const [r] = await d.sql<{ id: number; kind: string }>(`update runs set rating = $3, rating_note = $4 where workspace_id = $1 and id = $2 returning id, kind`, [ws(c), Number(c.req.param('id')), rating, note || null])
+    if (!r) return c.json({ error: 'No such run.' }, 404)
+    if (note) await d.sql(`insert into memories (workspace_id, kind, text, run_id) values ($1, $2, $3, $4)`, [ws(c), r.kind, `${rating > 0 ? 'The person liked' : 'The person did not like'} a run: ${note}`, r.id])
+    return c.json({ ok: true, remembered: !!note })
+  })
+
+  // goals: what the company and each agent work towards
+  app.get('/goals', async (c) => {
+    const d = c.get('d')
+    const rows = await d.sql<Goal>(`select id, kind, title, metric, target, progress, to_char(due, 'YYYY-MM-DD') due, done, created_at from goals where workspace_id = $1 order by done, kind nulls first, id`, [ws(c)])
+    return c.json(await withProgress(d, ws(c), rows))
+  })
+  app.post('/goals', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const title = String(b.title ?? '').trim()
+    const target = Number(b.target)
+    if (!title) return c.json({ error: 'Name the goal.' }, 400)
+    if (!Number.isInteger(target) || target < 1) return c.json({ error: 'Set a target of 1 or more.' }, 400)
+    if (b.metric && !(b.metric in METRICS)) return c.json({ error: 'Unknown measure.' }, 400)
+    if (b.kind && !KINDS.includes(b.kind)) return c.json({ error: 'No such agent.' }, 400)
+    const [row] = await c.get('d').sql(`insert into goals (workspace_id, kind, title, metric, target, due) values ($1, $2, $3, $4, $5, $6) returning id`,
+      [ws(c), b.kind || null, title.slice(0, 160), b.metric || 'manual', target, b.due || null])
+    return c.json(row, 201)
+  })
+  app.patch('/goals/:id', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const [row] = await c.get('d').sql(`update goals set progress = coalesce($3, progress), done = coalesce($4, done), title = coalesce($5, title), target = coalesce($6, target) where workspace_id = $1 and id = $2 returning id`,
+      [ws(c), Number(c.req.param('id')), b.progress === undefined ? null : Math.max(0, Number(b.progress) || 0), b.done === undefined ? null : !!b.done, b.title ? String(b.title).slice(0, 160) : null, b.target ? Math.max(1, Number(b.target) || 1) : null])
+    return row ? c.json(row) : c.json({ error: 'No such goal.' }, 404)
+  })
+  app.delete('/goals/:id', async (c) => {
+    const rows = await c.get('d').sql(`delete from goals where workspace_id = $1 and id = $2 returning id`, [ws(c), Number(c.req.param('id'))])
+    return rows.length ? c.json({ ok: true }) : c.json({ error: 'No such goal.' }, 404)
   })
 
   // memory: what agents keep between runs (kind null: every agent)

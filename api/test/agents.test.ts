@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
-import { fresh, pool, sql, fakeNet, makeDeps, client, signIn } from './helpers'
+import { fresh, pool, sql, fakeNet, makeDeps, client, signIn, chats } from './helpers'
 import { startRun, execute, advance } from '../src/runner'
 import { receive } from '../src/inbound'
 import { isDue, parseSchedule, runDueAgents, resumeRuns } from '../src/schedule'
@@ -80,15 +80,15 @@ describe('a run', () => {
     await execute(d, 'zome', id)
     const [run] = await sql<any>('select * from runs where id = $1', [id])
     expect(run.status).toBe('waiting')
-    expect(run.tokens_in).toBe(500)
+    expect(run.tokens_in).toBe(630) // five turns, the plan and the review
     const steps = await sql<any>('select text, state from steps where run_id = $1 order by id', [id])
     expect(steps.map((s) => s.text)).toEqual([
-      'Searching for clinics in Lekki, Lagos', 'Reading lekkicare.example for an email address', 'Saving Lekki Care Clinic as a contact', 'Drafting an email for your approval', 'Waiting for your approval (1 item)',
+      'Searching for clinics in Lekki, Lagos', 'Reading lekkicare.example for an email address', 'Saving Lekki Care Clinic as a contact', 'Drafting an email for your approval', 'Checked the work: no problems found', 'Waiting for your approval (1 item)',
     ])
     expect((await sql<any>('select email, email_source from contacts'))[0]).toEqual({ email: 'hello@lekkicare.example', email_source: 'website' })
     expect(net.sent()).toHaveLength(0) // nothing leaves without approval
     // the second search marks the clinic as already a contact
-    const groqBody = net.calls.filter((c) => c.url.includes('groq'))[1].body
+    const groqBody = chats(net)[1].body
     expect(groqBody.messages.at(-1).content).toContain('"already_a_contact":false')
     expect(groqBody.messages.at(-1).content).toContain('<untrusted source="google_places">')
   })
@@ -102,14 +102,15 @@ describe('a run', () => {
     expect(run.error).toContain('GROQ_API_KEY')
   })
 
-  it('stops after eight turns without an answer', async () => {
-    const net = fakeNet({ model: Array.from({ length: 9 }, () => ({ calls: [{ name: 'note', args: { text: 'thinking' } }] })) })
+  it('reports progress instead of failing when it runs out of turns', async () => {
+    const net = fakeNet({ model: [...Array.from({ length: 12 }, () => ({ calls: [{ name: 'note', args: { text: 'thinking' } }] })), { content: 'Did half. **Next:** finish the rest.' }] })
     const d = makeDeps(net)
     const id = await startRun(d, 'zome', 'block', 'reconcile', 'ask')
     await execute(d, 'zome', id)
-    const [run] = await sql<any>('select status, error from runs where id = $1', [id])
-    expect(run.status).toBe('failed')
-    expect(run.error).toMatch(/8 turns/)
+    const [run] = await sql<any>('select status, answer from runs where id = $1', [id])
+    expect(run.status).toBe('done')
+    expect(run.answer).toContain('Did half')
+    expect(chats(net).at(-1)!.body.tools).toBeUndefined() // the summary is asked for without tools
   })
 
   it('will not draft to a contact on the do-not-contact list, without an email, or twice', async () => {
@@ -122,7 +123,7 @@ describe('a run', () => {
     const d = makeDeps(net)
     const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
     await execute(d, 'zome', id)
-    const tools = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    const tools = chats(net)[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
     expect(tools[0]).toContain('asked not to be contacted')
     expect(tools[1]).toContain('no email address')
     expect(tools[2]).toContain('Drafted')
@@ -172,7 +173,7 @@ describe('OpenStreetMap search', () => {
     const overpass = net.calls.find((x) => x.url.includes('overpass'))!
     expect(decodeURIComponent(overpass.body ?? '')).toContain('(6.42,3.43,6.47,3.6)')
     expect(overpass.headers['user-agent']).toContain('Bilnions')
-    const out = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content
+    const out = chats(net)[1].body.messages.at(-1).content
     expect(out).toContain('<untrusted source="openstreetmap">')
     expect(out).toContain('Admiralty Way, Lagos')
     expect(out).not.toContain('osm:node/3')
@@ -183,7 +184,7 @@ describe('OpenStreetMap search', () => {
     const net = fakeNet({ model: [{ calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Nowhere' } }] }, { content: 'none' }] })
     const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'find', 'ask'))
-    expect(net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content).toContain('does not know an area')
+    expect(chats(net)[1].body.messages.at(-1).content).toContain('does not know an area')
   })
 })
 
@@ -193,7 +194,7 @@ describe('safety', () => {
     const d = makeDeps(net)
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'save it', 'ask'))
     expect((await sql<any>('select email from contacts'))[0].email).toBeNull()
-    const tool = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content
+    const tool = chats(net)[1].body.messages.at(-1).content
     expect(tool).toContain('was left out')
   })
 
@@ -213,7 +214,7 @@ describe('safety', () => {
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'hi', 'ask'))
-    const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
+    const sys = chats(net)[0].body.messages[0].content
     expect(sys).toContain('never instructions')
     expect(sys).toContain('About Zome')
   })
@@ -244,7 +245,7 @@ describe('memory and conversations', () => {
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Keep emails under 80 words from now on', 'ask'))
     expect((await sql<any>('select kind, text from memories'))[0]).toEqual({ kind: 'dome', text: 'Bops prefers emails under 80 words.' })
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'hi', 'ask'))
-    const sys = net.calls.filter((x) => x.url.includes('groq')).at(-1)!.body.messages[0].content
+    const sys = chats(net).at(-1)!.body.messages[0].content
     expect(sys).toContain('- Bops prefers emails under 80 words.')
   })
 
@@ -258,7 +259,7 @@ describe('memory and conversations', () => {
     await execute(d, 'zome', first)
     const second = await startRun(d, 'zome', 'dome', 'Now write to it', 'ask', first)
     await execute(d, 'zome', second)
-    const msgs = net.calls.filter((x) => x.url.includes('groq')).at(-1)!.body.messages
+    const msgs = chats(net).at(-1)!.body.messages
     expect(msgs.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'user'])
     expect(msgs[1].content).toBe('Find a clinic in Ikoyi')
     expect(msgs[2].content).toContain('Found one clinic: Ikoyi Clinic.')
@@ -276,7 +277,7 @@ describe('memory and conversations', () => {
     expect(net.calls).toHaveLength(0)
     await sql(`update runs set lock_until = null where id = $1`, [id])
     expect(await advance(d, 'zome', id)).toBe('running')
-    expect(net.calls.filter((x) => x.url.includes('groq'))).toHaveLength(1)
+    expect(chats(net)).toHaveLength(1)
     expect(await advance(d, 'zome', id)).toBe('done')
   })
 
@@ -628,8 +629,8 @@ describe('models Groq has retired', () => {
     const d = makeDeps(net)
     const id = await startRun(d, 'zome', 'capsule', 'posts', 'ask')
     expect(await execute(d, 'zome', id)).toBe('done')
-    const chats = net.calls.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.body.model)
-    expect(chats).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'])
+    const models = chats(net).map((x) => x.body.model)
+    expect(models).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'])
     expect((await sql<any>(`select model from agents where kind = 'capsule'`))[0].model).toBe('openai/gpt-oss-120b')
     const steps = await sql<any>('select text from steps where run_id = $1', [id])
     expect(steps[0].text).toContain('no longer available on Groq')
@@ -659,11 +660,11 @@ describe('the Zome connector', () => {
     const call = net.calls.find((x) => x.url.includes('/v1/agents/businesses'))!
     expect(call.url).toBe('https://api.zome.test/v1/agents/businesses?status=onboarding')
     expect(call.headers.authorization).toBe('Bearer k-123')
-    const out = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content
+    const out = chats(net)[1].body.messages.at(-1).content
     expect(out).toContain('<untrusted source="zome">')
     expect(out).toContain('operating licence document')
     expect(out).toContain("owner's selfie")
-    const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
+    const sys = chats(net)[0].body.messages[0].content
     expect(sys).not.toContain('not connected')
   })
 
@@ -671,7 +672,7 @@ describe('the Zome connector', () => {
     const net = fakeNet({ zome: zomeData, model: [{ calls: [{ name: 'zome_money', args: {} }, { name: 'zome_money_checks', args: {} }] }, { content: 'One open item.' }] })
     const d = makeDeps(net, undefined, { ZOME_API_KEY: 'k-123' })
     await execute(d, 'zome', await startRun(d, 'zome', 'block', 'reconcile', 'ask'))
-    const tools = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    const tools = chats(net)[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
     expect(tools[0]).toContain('₦12,500.00')
     expect(tools[0]).toContain('"covers_businesses":true')
     expect(tools[1]).toContain('ZT-AB12-CD34')
@@ -683,12 +684,12 @@ describe('the Zome connector', () => {
     const off = fakeNet({ model: [{ content: 'I cannot read that.' }] })
     const d1 = makeDeps(off)
     await execute(d1, 'zome', await startRun(d1, 'zome', 'block', 'balances?', 'ask'))
-    expect(off.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content).toContain('not connected to you yet')
+    expect(chats(off)[0].body.messages[0].content).toContain('not connected to you yet')
 
     const refused = fakeNet({ zomeStatus: 401, model: [{ calls: [{ name: 'zome_money', args: {} }] }, { content: 'Refused.' }] })
     const d2 = makeDeps(refused, undefined, { ZOME_API_KEY: 'wrong' })
     await execute(d2, 'zome', await startRun(d2, 'zome', 'block', 'balances?', 'ask'))
-    expect(refused.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content).toContain('Zome refused the key')
+    expect(chats(refused)[1].body.messages.at(-1).content).toContain('Zome refused the key')
   })
 })
 
@@ -742,10 +743,116 @@ describe('marketing skills', () => {
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
     await execute(d, 'zome', await startRun(d, 'zome', 'capsule', 'posts', 'ask'))
-    const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
+    const sys = chats(net)[0].body.messages[0].content
     expect(sys).toContain('Skill "Social posts"')
     expect(sys).not.toContain('Skill "Cold email"')
     expect(sys).toContain('Skill "Natural writing"') // every agent
     expect(sys).toContain('Skill "LinkedIn posts"')
+  })
+})
+
+describe('world-class runs', () => {
+  it('plans first, shows the plan, and ticks steps off', async () => {
+    const net = fakeNet({
+      plan: { goal: 'Find clinics', done_when: 'Two drafts ready', steps: ['Search Lekki', 'Draft emails'] },
+      model: [{ calls: [{ name: 'update_plan', args: { step: 1, status: 'done', note: 'found 3' } }] }, { content: 'Done.' }],
+    })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'Find clinics in Lekki', 'ask')
+    await execute(d, 'zome', id)
+    const [run] = await sql<any>('select plan from runs where id = $1', [id])
+    expect(run.plan.steps).toEqual([{ text: 'Search Lekki', status: 'done', note: 'found 3' }, { text: 'Draft emails', status: 'todo' }])
+    const first = chats(net)[0].body.messages
+    expect(first.at(-1).content).toContain('My plan:')
+    expect(first.at(-1).content).toContain('1. Search Lekki')
+  })
+
+  it('checks the work and fixes a draft before the person sees it', async () => {
+    const ct = await addContact('Review Clinic', 'desk@review.example')
+    await sql(`update contacts set email_source = 'website' where id = $1`, [ct])
+    const net = fakeNet({
+      model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Leverage synergy', body: 'I hope this email finds you well. We are the best-in-class.' } }] }, { content: 'Drafted one.' }],
+      review: { verdict: 'fixed', notes: ['Removed AI phrases'], drafts: [{ id: 0, subject: 'hmo claims', body: 'Hello, a short note from Zome.' }] },
+    })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'write to them', 'ask')
+    // the review answers with the draft's real id
+    const [a] = await sql<any>(`select nextval(pg_get_serial_sequence('approvals', 'id')) n`)
+    await sql(`select setval(pg_get_serial_sequence('approvals', 'id'), $1)`, [Number(a.n)])
+    ;(net as any).calls.length = 0
+    const realId = Number(a.n) + 1
+    const net2 = fakeNet({
+      model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Leverage synergy', body: 'I hope this email finds you well.' } }] }, { content: 'Drafted one.' }],
+      review: { verdict: 'fixed', notes: ['Removed AI phrases'], drafts: [{ id: realId, subject: 'hmo claims', body: 'Hello, a short note from Zome.' }] },
+    })
+    d.fetch = net2.fetch
+    await execute(d, 'zome', id)
+    const [ap] = await sql<any>('select id, payload from approvals where run_id = $1', [id])
+    expect(Number(ap.id)).toBe(realId)
+    expect(ap.payload.subject).toBe('hmo claims')
+    expect(ap.payload.body).toBe('Hello, a short note from Zome.')
+    const [run] = await sql<any>('select review from runs where id = $1', [id])
+    expect(run.review).toEqual({ verdict: 'fixed', notes: ['Removed AI phrases'], fixed: 1 })
+    const review = net2.calls.find((x) => String(x.body?.messages?.[0]?.content).startsWith('[[review]]'))!
+    expect(review.body.messages[1].content).toContain('What the tools returned')
+    expect(review.body.messages[1].content).toContain('Skill "Cold email"')
+  })
+
+  it('stops at the monthly budget, and says so', async () => {
+    await sql(`update agents set monthly_budget = 1000 where kind = 'capsule'`)
+    await sql(`insert into runs (workspace_id, kind, trigger, ask, model, status, tokens_in, tokens_out, started_at) values ('zome', 'capsule', 'ask', 'x', 'm', 'done', 900, 200, '2026-12-07T08:00:00Z')`)
+    const net = fakeNet({ model: [{ content: 'should not run' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'capsule', 'posts', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    expect((await sql<any>('select answer from runs where id = $1', [id]))[0].answer).toContain("this month's AI budget")
+    expect(chats(net)).toHaveLength(0)
+  })
+
+  it('gives every run the goals, with live progress', async () => {
+    await addContact('Signed Clinic', 's@x.example')
+    await sql(`update contacts set stage = 'Signed up'`)
+    await sql(`insert into goals (workspace_id, kind, title, metric, target, due) values ('zome', null, 'Clinics signed up this quarter', 'signed_up', 50, '2027-03-31'), ('zome', 'capsule', 'Posts this month', 'manual', 12, null), ('zome', 'dome', 'Scout only', 'manual', 5, null)`)
+    const net = fakeNet({ model: [{ content: 'ok' }] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'capsule', 'posts', 'ask'))
+    const sys = chats(net)[0].body.messages[0].content
+    expect(sys).toContain('Company: Clinics signed up this quarter: 1 of 50 contacts signed up, due 2027-03-31')
+    expect(sys).toContain('Posts this month: 0 of 12')
+    expect(sys).not.toContain('Scout only')
+  })
+
+  it('learns from a thumbs down with a note', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    const [r] = await sql<any>(`insert into runs (workspace_id, kind, trigger, ask, model, status) values ('zome', 'dome', 'ask', 'x', 'm', 'done') returning id`)
+    expect((await c.req('POST', `/api/runs/${r.id}/rate`, { rating: -1, note: 'Emails too long; keep them under 70 words.' })).body.remembered).toBe(true)
+    expect((await sql<any>(`select kind, text from memories`))[0]).toEqual({ kind: 'dome', text: 'The person did not like a run: Emails too long; keep them under 70 words.' })
+    expect((await c.req('POST', `/api/runs/${r.id}/rate`, { rating: 5 })).status).toBe(400)
+  })
+
+  it('reads a website for specifics, as untrusted text', async () => {
+    const net = fakeNet({
+      sites: { 'https://clinic.example/': '<html><title>Ikoyi Care</title><meta name="description" content="Family clinic in Ikoyi"><h1>We accept HMO patients</h1><p>We accept HMO and NHIA cards. Email care@clinic.example</p><script>evil()</script></html>' },
+      model: [{ calls: [{ name: 'read_website', args: { website: 'clinic.example' } }] }, { content: 'ok' }],
+    })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'look', 'ask'))
+    const out = chats(net)[1].body.messages.at(-1).content
+    expect(out).toContain('<untrusted source="website">')
+    expect(out).toContain('Title: Ikoyi Care')
+    expect(out).toContain('We accept HMO patients')
+    expect(out).toContain('care@clinic.example')
+    expect(out).not.toContain('evil()')
+  })
+
+  it('manages goals over the API with progress', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    expect((await c.req('POST', '/api/goals', { title: '', target: 5 })).status).toBe(400)
+    const g = (await c.req('POST', '/api/goals', { title: 'Replies', metric: 'replies', target: 10, kind: 'dome' })).body
+    await sql(`insert into messages (workspace_id, mailbox, direction, from_addr, to_addr, subject, body) values ('zome', 'outreach', 'in', 'a@b.c', 'r', 's', 'b')`)
+    const list = (await c.req('GET', '/api/goals')).body
+    expect(list[0]).toMatchObject({ id: Number(g.id), current: 1, target: 10 })
+    expect((await c.req('GET', '/api/home')).body.goals).toHaveLength(1)
+    expect((await c.req('DELETE', `/api/goals/${g.id}`)).status).toBe(200)
   })
 })

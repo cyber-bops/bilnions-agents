@@ -28,14 +28,27 @@ export function bestOf(available: string[]): string | null {
   return PREFERRED.find((m) => available.includes(m)) ?? available[0] ?? null
 }
 
+// Groq answers 429 when busy and 5xx when it stumbles: wait and try again,
+// twice, before giving up.
+async function post(d: Deps, body: unknown) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if ((r.status === 429 || r.status >= 500) && attempt < 2) {
+      const wait = Math.min(Number(r.headers.get('retry-after')) * 1000 || 1500 * (attempt + 1), 6000)
+      await new Promise((res) => setTimeout(res, wait))
+      continue
+    }
+    const json = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+    return { r, body: json }
+  }
+}
+
 async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]) {
-  const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 }),
-  })
-  const body = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
-  return { r, body }
+  return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 })
 }
 
 export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[]): Promise<Reply> {
@@ -53,4 +66,22 @@ export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolS
   }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
   return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom }
+}
+
+// A short structured answer (a plan, a review): JSON back, read leniently.
+export async function think<T>(d: Deps, model: string, system: string, user: string, maxTokens = 900): Promise<{ data: T | null; usage: Reply['usage'] }> {
+  if (!d.env.GROQ_API_KEY) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }
+  let models = [model]
+  const { r, body } = await post(d, { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })
+  let res = { r, body }
+  if (!r.ok && r.status === 404) {
+    const next = bestOf((await listModels(d)).filter((m) => !models.includes(m)))
+    if (next) { models = [next]; res = await post(d, { model: next, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } }) }
+  }
+  const usage = res.body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }
+  const text = res.body.choices?.[0]?.message?.content ?? ''
+  if (!res.r.ok || !text) return { data: null, usage }
+  try { return { data: JSON.parse(text) as T, usage } } catch { /* fall through */ }
+  const m = /\{[\s\S]*\}/.exec(text)
+  try { return { data: m ? (JSON.parse(m[0]) as T) : null, usage } } catch { return { data: null, usage } }
 }

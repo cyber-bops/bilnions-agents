@@ -11,7 +11,9 @@ import * as zome from './zome'
 
 // `seen` is every tool result so far in this run: an email address may only be
 // saved if it appeared there, so the model cannot make one up.
-export type Ctx = { d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string }
+export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
+export type Plan = { goal: string; done_when: string; steps: PlanStep[] }
+export type Ctx = { d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; plan?: Plan | null }
 
 export const untrusted = (source: string, text: string) =>
   `<untrusted source="${source}">\n${text.replace(/<\/?untrusted[^>]*>/gi, '')}\n</untrusted>`
@@ -193,6 +195,52 @@ const findEmail: Tool = {
   },
 }
 
+// A closer look at a business before writing to it: what it says about itself.
+const readWebsite: Tool = {
+  spec: fn('read_website', "Read a business's website: its title, description, headings, services, any mention of HMOs or insurance, branches, and public email addresses. Use it to write something specific and true.", { website: str('The website address') }, ['website']),
+  icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')}`,
+  async run(c, a) {
+    let base: URL
+    try { base = new URL(/^https?:\/\//i.test(a.website) ? a.website : `https://${a.website}`) } catch { return 'That is not a website address.' }
+    if (!/^https?:$/.test(base.protocol)) return 'Only http and https websites can be read.'
+    const pages: string[] = []
+    const emails = new Set<string>()
+    for (const path of ['/', '/about', '/about-us', '/services', '/contact']) {
+      try {
+        const r = await c.d.fetch(new URL(path, base).toString(), { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(8000) })
+        if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) continue
+        const html = (await r.text()).slice(0, 400_000)
+        for (const m of html.replace(/&#64;|&commat;/g, '@').match(EMAIL_IN_TEXT) ?? []) if (!/\.(png|jpe?g|gif|svg|webp)$/i.test(m)) emails.add(m.toLowerCase())
+        const title = /<title[^>]*>([^<]{0,200})/i.exec(html)?.[1]?.trim()
+        const desc = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']{0,300})/i.exec(html)?.[1]
+        const heads = [...html.matchAll(/<h[1-3][^>]*>([\s\S]{0,160}?)<\/h[1-3]>/gi)].map((m) => m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 12)
+        const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
+        const signals = [...new Set((text.match(/[^.]{0,80}\b(HMO|insurance|NHIS|NHIA|branch(es)?|24\/7|emergency|card payment|POS|transfer)\b[^.]{0,80}/gi) ?? []).map((x) => x.trim()))].slice(0, 6)
+        pages.push(`[${path}] ${title ? `Title: ${title}. ` : ''}${desc ? `Description: ${desc}. ` : ''}${heads.length ? `Headings: ${heads.join(' | ')}. ` : ''}${signals.length ? `Mentions: ${signals.join(' / ')}. ` : ''}Text: ${text.slice(0, path === '/' ? 1500 : 700)}`)
+      } catch { /* that page did not load */ }
+      if (pages.join('').length > 5000) break
+    }
+    if (!pages.length) return `${base.hostname} did not load. Try find_email, or work from the listing.`
+    return untrusted('website', `${base.hostname}${emails.size ? `\nEmail addresses: ${[...emails].slice(0, 5).join(', ')}` : ''}\n${pages.join('\n\n')}`)
+  },
+}
+
+// The agent's own plan, ticked off as it goes (shown to the person).
+const updatePlan: Tool = {
+  spec: fn('update_plan', 'Mark a step of your plan as doing, done or skipped, with a short note. Keep the person informed as you work.', {
+    step: { type: 'number', description: 'Step number, from 1' }, status: { type: 'string', enum: ['doing', 'done', 'skipped'] }, note: str('What happened, in a few words'),
+  }, ['step', 'status']),
+  icon: 'check', step: (a) => `Plan step ${a.step}: ${a.status}${a.note ? ` (${String(a.note).slice(0, 80)})` : ''}`,
+  async run(c, a) {
+    const st = c.plan?.steps[Number(a.step) - 1]
+    if (!st) return 'There is no such step in your plan.'
+    st.status = ['doing', 'done', 'skipped'].includes(a.status) ? a.status : st.status
+    if (a.note) st.note = String(a.note).slice(0, 200)
+    await c.d.sql(`update runs set plan = $2 where id = $1`, [c.runId, JSON.stringify(c.plan)])
+    return 'Updated.'
+  },
+}
+
 const readMessages: Tool = {
   spec: fn('read_messages', 'Read outreach emails: replies people sent us (direction "in") or emails we sent ("out"), newest first, optionally for one contact.', {
     contact_id: { type: 'number', description: 'Only this contact' }, direction: { type: 'string', enum: ['in', 'out'] }, limit: { type: 'number', description: 'At most this many (default 10)' },
@@ -256,10 +304,10 @@ const note: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, findEmail, saveContact, listContacts, readMessages, draftEmail, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, draftEmail, remember, note],
-  block: [zomeMoney, zomeMoneyChecks, zomeOverview, remember, note],
-  capsule: [draftPost, remember, note],
+  dome: [searchPlaces, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, readWebsite, draftEmail, updatePlan, remember, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, updatePlan, remember, note],
+  capsule: [draftPost, readWebsite, updatePlan, remember, note],
 }
 
 // Said to an agent whose data is not connected, so it says so rather than guess.

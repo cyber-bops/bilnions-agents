@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -38,9 +38,13 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
     if (url.includes('api.groq.com/openai/v1/models')) return json({ data: (opts.available ?? ['openai/gpt-oss-120b', 'llama-3.1-8b-instant', 'whisper-large-v3']).map((id) => ({ id, active: true })) })
     if (url.includes('api.groq.com') && opts.retired?.includes(body?.model)) return json({ error: { message: `The model \`${body.model}\` does not exist or you do not have access to it.`, code: 'model_not_found' } }, 404)
+    // the planning and review calls answer from opts, apart from the agent's script
+    const sys0 = String(body?.messages?.[0]?.content ?? '')
+    if (url.includes('api.groq.com') && sys0.startsWith('[[plan]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.plan ?? { steps: [] }) } }], usage: { prompt_tokens: 50, completion_tokens: 10 } })
+    if (url.includes('api.groq.com') && sys0.startsWith('[[review]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.review ?? { verdict: 'pass', notes: [] }) } }], usage: { prompt_tokens: 80, completion_tokens: 10 } })
     if (url.includes('api.groq.com')) {
       const t = model.shift()
-      if (!t) return json({ error: { message: 'script ran out' } }, 500)
+      if (!t) return json({ error: { message: 'script ran out' } }, 400)
       const tool_calls = t.calls?.map((c) => ({ id: `call_${++n}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }))
       return json({ choices: [{ message: { role: 'assistant', content: t.content ?? null, tool_calls } }], usage: { prompt_tokens: 100, completion_tokens: 20 } })
     }
@@ -88,3 +92,7 @@ export async function signIn(d: Deps, net: ReturnType<typeof fakeNet>) {
   if (r.status !== 200) throw new Error('sign-in failed')
   return c
 }
+
+// the agent's own working calls, without planning and review
+export const chats = (net: { calls: { url: string; body: any }[] }) =>
+  net.calls.filter((x) => x.url.endsWith('/chat/completions') && !String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]') && !String(x.body?.messages?.[0]?.content ?? '').startsWith('[[review]]'))
