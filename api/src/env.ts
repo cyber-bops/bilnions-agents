@@ -11,6 +11,7 @@ export type Env = {
   RESEND_READ_KEY?: string
   // Zome's read-only window for agents (Zome ADR-0072)
   ZOME_API_KEY?: string
+  TAVILY_API_KEY?: string
   ZOME_API_URL?: string
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string

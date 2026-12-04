@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean; web?: { title: string; url: string; content: string }[] } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -76,6 +76,7 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       const path = url.split('/v1/agents/')[1].split('?')[0]
       return opts.zome && path in opts.zome ? json(opts.zome[path]) : json({ error: 'no' }, 404)
     }
+    if (url.includes('api.tavily.com')) return json({ results: opts.web ?? [] })
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
     if (url.includes('overpass-api.de') && opts.overpassDown) return json({}, 522)
     if (url.includes('/api/interpreter')) return json({ elements: opts.osm?.elements ?? [] })

@@ -209,6 +209,29 @@ const findEmail: Tool = {
 }
 
 // A closer look at a business before writing to it: what it says about itself.
+// Web search through Tavily (free tier with a key). Results are untrusted and
+// carry their address, so the answer can name its sources.
+const searchWeb: Tool = {
+  spec: fn('search_web', 'Search the web for current facts, news, businesses, people or prices. Returns the top results with their address and a summary. Name your sources in the answer.', {
+    query: str('What to search for, in plain words, e.g. "private clinics in Lekki Lagos"'),
+  }, ['query']),
+  icon: 'search', step: (a) => `Searching the web for ${String(a.query ?? '').slice(0, 80)}`,
+  async run(c, a) {
+    if (!c.d.env.TAVILY_API_KEY) return 'Web search is not connected yet (no TAVILY_API_KEY). Use your other tools.'
+    const query = String(a.query ?? '').trim().slice(0, 300)
+    if (!query) return 'Say what to search for.'
+    const r = await c.d.fetch('https://api.tavily.com/search', {
+      method: 'POST', headers: { authorization: `Bearer ${c.d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query, max_results: 6, search_depth: 'basic', country: 'nigeria' }),
+    })
+    if (!r.ok) return `Web search is not answering right now (${r.status}). Try another way.`
+    const body = (await r.json().catch(() => ({}))) as { results?: { title?: string; url?: string; content?: string }[] }
+    const found = (body.results ?? []).filter((x) => x.url).map((x) => `- ${x.title ?? x.url}\n  ${x.url}\n  ${(x.content ?? '').replace(/\s+/g, ' ').slice(0, 500)}`)
+    if (!found.length) return `Nothing found on the web for "${query}". Try other words.`
+    return untrusted('web search', found.join('\n'))
+  },
+}
+
 const readWebsite: Tool = {
   spec: fn('read_website', "Read a business's website: its title, description, headings, services, any mention of HMOs or insurance, branches, and public email addresses. Use it to write something specific and true.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')}`,
@@ -317,10 +340,10 @@ const note: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, readWebsite, draftEmail, updatePlan, remember, note],
+  dome: [searchPlaces, searchWeb, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, updatePlan, remember, note],
   block: [zomeMoney, zomeMoneyChecks, zomeOverview, updatePlan, remember, note],
-  capsule: [draftPost, readWebsite, updatePlan, remember, note],
+  capsule: [draftPost, searchWeb, readWebsite, updatePlan, remember, note],
 }
 
 // Said to an agent whose data is not connected, so it says so rather than guess.

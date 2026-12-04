@@ -1,6 +1,6 @@
 import type { Deps } from './env'
 import { chat, think, listModels, bestOf, Busy, type Msg } from './groq'
-import { TOOLS, notConnected, type Ctx, type Plan } from './tools'
+import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
 
@@ -47,6 +47,27 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
 }
 
 // The earlier asks and answers in this conversation, with what was done.
+// Files attached to a message travel inside the ask, after a marker the
+// dashboard hides. The model sees them as outside content; later turns of the
+// conversation only see that a file was attached, to keep requests small.
+const FILE_MARK = '\n\n<<file '
+export const FILE_MAX = 12_000
+export function withFiles(ask: string, files: { name: string; text: string }[]): string {
+  return ask + files.map((f) => `${FILE_MARK}${f.name.replace(/[\n>]/g, ' ').slice(0, 80)}>>\n${f.text}`).join('')
+}
+function askParts(ask: string): { text: string; files: { name: string; text: string }[] } {
+  const [text, ...rest] = ask.split(FILE_MARK)
+  return { text, files: rest.map((r) => { const i = r.indexOf('>>\n'); return { name: r.slice(0, i), text: r.slice(i + 3) } }) }
+}
+const askForModel = (ask: string) => {
+  const p = askParts(ask)
+  return p.text + p.files.map((f) => `\n\nAttached file "${f.name}":\n${untrusted(`file ${f.name}`, f.text)}`).join('')
+}
+const askShort = (ask: string) => {
+  const p = askParts(ask)
+  return p.text + (p.files.length ? ` (attached: ${p.files.map((f) => f.name).join(', ')})` : '')
+}
+
 async function history(d: Deps, threadId: number, before: number): Promise<Msg[]> {
   const prior = await d.sql<{ id: number; ask: string; answer: string | null; error: string | null }>(
     `select id, ask, answer, error from runs where thread_id = $1 and id < $2 order by id desc limit $3`, [threadId, before, HISTORY_RUNS])
@@ -54,7 +75,7 @@ async function history(d: Deps, threadId: number, before: number): Promise<Msg[]
   for (const r of prior.reverse()) {
     const steps = await d.sql<{ text: string }>(`select text from steps where run_id = $1 and state <> 'waiting' order by id`, [r.id])
     const did = steps.length ? `\n(Steps I took: ${steps.map((s) => s.text).join('; ')})` : ''
-    out.push({ role: 'user', content: r.ask }, { role: 'assistant', content: (r.answer || (r.error ? `That run failed: ${r.error}` : '(no answer)')) + did })
+    out.push({ role: 'user', content: askShort(r.ask) }, { role: 'assistant', content: (r.answer || (r.error ? `That run failed: ${r.error}` : '(no answer)')) + did })
   }
   return out
 }
@@ -136,15 +157,15 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     const msgs: Msg[] = run.messages ?? [
       { role: 'system', content: await system(d, ws, a) },
       ...(await history(d, Number(run.thread_id), runId)),
-      { role: 'user', content: run.ask },
+      { role: 'user', content: askForModel(run.ask) },
     ]
     // first turn: plan before acting (kept if a pause interrupted it)
     if (!run.messages && !plan) {
-      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, await strongest(d, a.model), PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${run.ask}`, 600)
+      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, await strongest(d, a.model), PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}`, 600)
       tin += p.usage.prompt_tokens; tout += p.usage.completion_tokens
       const steps = (p.data?.steps ?? []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 8)
       if (steps.length) {
-        plan = { goal: String(p.data?.goal ?? run.ask).slice(0, 300), done_when: String(p.data?.done_when ?? '').slice(0, 300), steps: steps.map((text) => ({ text, status: 'todo' as const })) }
+        plan = { goal: String(p.data?.goal ?? askShort(run.ask)).slice(0, 300), done_when: String(p.data?.done_when ?? '').slice(0, 300), steps: steps.map((text) => ({ text, status: 'todo' as const })) }
         await d.sql(`update runs set plan = $2, tokens_in = $3, tokens_out = $4 where id = $1`, [runId, JSON.stringify(plan), tin, tout])
       }
     }

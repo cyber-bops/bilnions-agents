@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
-import { startRun, advance, stopRun } from './runner'
+import { startRun, advance, stopRun, withFiles, FILE_MAX } from './runner'
 import { streamSSE } from 'hono/streaming'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
@@ -147,7 +147,12 @@ export function makeApi(w: Wiring) {
     const [busy] = await d.sql(`select 1 from runs where workspace_id = $1 and kind = $2 and status = 'running'`, [wid, kind])
     if (busy) return c.json({ error: 'This agent is already working. Wait for it to finish.' }, 409)
     try {
-      const id = await startRun(d, wid, kind, text.slice(0, 4000), 'ask', b.thread ? Number(b.thread) : null)
+      // attached text files: a few, each kept small enough for the model's limits
+      const files = (Array.isArray(b.files) ? b.files : []).slice(0, 3)
+        .map((f: any) => ({ name: String(f?.name ?? 'file').slice(0, 80), text: String(f?.text ?? '') }))
+      const tooBig = files.find((f: { text: string }) => f.text.length > FILE_MAX)
+      if (tooBig) return c.json({ error: `${tooBig.name} is too long for the agent to read in one go (over ${FILE_MAX.toLocaleString()} characters). Send a shorter part, or import contacts from the Contacts page.` }, 400)
+      const id = await startRun(d, wid, kind, withFiles(text.slice(0, 4000), files.filter((f: { text: string }) => f.text.trim())), 'ask', b.thread ? Number(b.thread) : null)
       return c.json({ id }, 201)
     } catch (e) { return c.json({ error: (e as Error).message }, 400) }
   })
@@ -328,6 +333,7 @@ export function makeApi(w: Wiring) {
       { id: 'email', name: 'Email (usezome.com)', connected: !!e.RESEND_API_KEY },
       { id: 'replies', name: 'Replies (reply.usezome.com)', connected: !!e.RESEND_WEBHOOK_SECRET },
       { id: 'places', name: e.PLACES_API_KEY ? 'Google Places' : 'OpenStreetMap', connected: true },
+      { id: 'web', name: 'Web search', connected: !!e.TAVILY_API_KEY },
       { id: 'partners', name: 'Zome partners', connected: !!e.ZOME_API_KEY },
       { id: 'ledger', name: 'Zome ledger', connected: !!e.ZOME_API_KEY },
       { id: 'bachs', name: 'Bachs (through Zome)', connected: !!e.ZOME_API_KEY },

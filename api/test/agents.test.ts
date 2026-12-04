@@ -898,6 +898,41 @@ describe('streaming, stopping and the map mirrors', () => {
   })
 })
 
+describe('web search and attached files', () => {
+  it('searches the web and hands back results as outside content', async () => {
+    const net = fakeNet({ web: [{ title: 'Lekki Clinic', url: 'https://lekkiclinic.example', content: 'A private clinic in Lekki Phase 1.' }], model: [{ calls: [{ name: 'search_web', args: { query: 'clinics in Lekki' } }] }, { content: 'Found one.' }] })
+    const d = makeDeps(net, undefined, { TAVILY_API_KEY: 'tvly-test' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Find clinics', 'ask'))
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool')
+    expect(tool.content).toContain('<untrusted source="web search">')
+    expect(tool.content).toContain('https://lekkiclinic.example')
+  })
+
+  it('says plainly when web search is not connected', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'search_web', args: { query: 'x' } }] }, { content: 'ok' }] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Find', 'ask'))
+    expect(chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool').content).toContain('not connected')
+  })
+
+  it('reads an attached file as outside content, and keeps it out of later turns', async () => {
+    const net = fakeNet({ model: [{ content: 'Two clinics.' }, { content: 'Yes.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/block/runs', { ask: 'How many rows?', files: [{ name: 'list.csv', text: 'name\nA Clinic\nB Clinic' }] })
+    expect(r.status).toBe(201)
+    await execute(d, 'zome', r.body.id)
+    const first = chats(net).at(-1)!.body.messages.at(-1).content
+    expect(first).toContain('<untrusted source="file list.csv">')
+    expect(first).toContain('B Clinic')
+    const r2 = await c.req('POST', '/api/agents/block/runs', { ask: 'Sure?', thread: r.body.id })
+    await execute(d, 'zome', r2.body.id)
+    const msgs = chats(net).at(-1)!.body.messages
+    expect(JSON.stringify(msgs)).not.toContain('B Clinic')
+    expect(JSON.stringify(msgs)).toContain('(attached: list.csv)')
+    expect((await c.req('POST', '/api/agents/block/runs', { ask: 'x', files: [{ name: 'big.csv', text: 'a'.repeat(12_001) }] })).status).toBe(400)
+  })
+})
+
 describe('a tool call that does not fit', () => {
   it('tells the model what was wrong and carries on', async () => {
     const net = fakeNet({ badCall: 1, model: [{ content: 'There are 12 businesses.' }] })
