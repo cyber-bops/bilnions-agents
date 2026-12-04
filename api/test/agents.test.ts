@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { fresh, pool, sql, fakeNet, makeDeps, client, signIn, chats } from './helpers'
-import { startRun, execute, advance } from '../src/runner'
+import { startRun, execute, advance, compact } from '../src/runner'
 import { receive } from '../src/inbound'
 import { isDue, parseSchedule, runDueAgents, resumeRuns } from '../src/schedule'
 import { runDueBriefings, writeBriefing } from '../src/briefing'
@@ -854,5 +854,57 @@ describe('world-class runs', () => {
     expect(list[0]).toMatchObject({ id: Number(g.id), current: 1, target: 10 })
     expect((await c.req('GET', '/api/home')).body.goals).toHaveLength(1)
     expect((await c.req('DELETE', `/api/goals/${g.id}`)).status).toBe(200)
+  })
+})
+
+describe('a busy Groq', () => {
+  it('waits out a short limit inside the turn', async () => {
+    const net = fakeNet({ busy: { times: 1, wait: '0.4s' }, model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+  })
+
+  it('pauses on a long limit, keeps the plan, and carries on later', async () => {
+    let t = new Date('2026-12-07T09:00:00Z')
+    const net = fakeNet({ plan: { goal: 'g', done_when: 'd', steps: ['One', 'Two'] }, busy: { times: 0, wait: '30s' }, model: [{ content: 'All done.' }] })
+    const d = makeDeps(net, () => t)
+    const id = await startRun(d, 'zome', 'block', 'reconcile', 'ask')
+    ;(net as any) // the plan call goes first; then Groq gets busy
+    const orig = d.fetch
+    let first = true
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (first && String(u).endsWith('/chat/completions') && !String(b?.messages?.[0]?.content).startsWith('[[plan]]')) {
+        first = false
+        return new Response(JSON.stringify({ error: { message: 'Rate limit reached. Please try again in 30s.' } }), { status: 429 })
+      }
+      return orig(u, i)
+    }) as typeof fetch
+    expect(await advance(d, 'zome', id)).toBe('running')
+    const [r1] = await sql<any>('select status, plan, lock_until from runs where id = $1', [id])
+    expect(r1.status).toBe('running')
+    expect(r1.plan.steps).toHaveLength(2)
+    expect(new Date(r1.lock_until).getTime()).toBeGreaterThan(t.getTime() + 25_000)
+    expect((await sql<any>('select text from steps where run_id = $1', [id])).map((x) => x.text)).toEqual(['Groq is busy, carrying on in 31s'])
+    expect(await advance(d, 'zome', id)).toBe('running') // still paused: nothing happens
+    t = new Date('2026-12-07T09:01:00Z')
+    expect(await advance(d, 'zome', id)).toBe('done')
+    const msgs = chats(net).at(-1)!.body.messages
+    expect(msgs.some((m: any) => String(m.content).startsWith('My plan:'))).toBe(true)
+  })
+
+  it('shortens older tool results so each request stays small', () => {
+    const long = 'x'.repeat(2000)
+    const out = compact([{ role: 'system', content: 's' }, { role: 'tool', tool_call_id: 'a', content: long }, { role: 'tool', tool_call_id: 'b', content: long }, { role: 'tool', tool_call_id: 'c', content: long }])
+    expect(out.map((m: any) => m.content.length)).toEqual([1, 600 + '\n[shortened; you already read this]'.length, 2000, 2000])
+  })
+
+  it('asks for plans in plain English, not tool calls', async () => {
+    const net = fakeNet({ model: [{ content: 'ok' }] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'hi', 'ask'))
+    const planCall = net.calls.find((x) => String(x.body?.messages?.[0]?.content).startsWith('[[plan]]'))!
+    expect(planCall.body.messages[0].content).toContain('Never write tool names')
   })
 })

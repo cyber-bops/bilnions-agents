@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { chat, think, listModels, bestOf, type Msg } from './groq'
+import { chat, think, listModels, bestOf, Busy, type Msg } from './groq'
 import { TOOLS, notConnected, type Ctx, type Plan } from './tools'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
@@ -68,6 +68,15 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
   return id
 }
 
+// Keep each request small (Groq's free tier allows a few thousand tokens a
+// minute): the two latest tool results stay whole, older ones are shortened.
+export function compact(msgs: Msg[]): Msg[] {
+  const toolIdx = msgs.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0)
+  const keep = new Set(toolIdx.slice(-2))
+  return msgs.map((m, i) => (m.role === 'tool' && !keep.has(i) && m.content.length > 600
+    ? { ...m, content: `${m.content.slice(0, 600)}\n[shortened; you already read this]` } : m))
+}
+
 async function strongest(d: Deps, fallback: string): Promise<string> {
   return bestOf(await listModels(d).catch(() => [])) ?? fallback
 }
@@ -75,7 +84,8 @@ async function strongest(d: Deps, fallback: string): Promise<string> {
 const PLAN_SYS = (a: AgentRow, toolNames: string[]) => `[[plan]] You are ${a.name}, Zome's ${a.role.toLowerCase()} agent, planning before you act.
 Your tools: ${toolNames.join(', ')}.
 Write a short plan for the task as JSON: {"goal": "...", "done_when": "what finished looks like", "steps": ["...", "..."]}.
-2 to 6 steps, each one action you can take with your tools or a decision. No step that needs a tool you do not have. If the ask is a simple question, one or two steps.`
+2 to 6 steps. Each step is one plain-English sentence a busy person can read at a glance, like "Search for private clinics in Lekki" or "Read each clinic's website for an email and one specific detail".
+Never write tool names, arguments, code, quotes of emails or placeholders like [Name]. Do not draft any content in the plan. No step that needs a tool you do not have. A simple question needs one or two steps.`
 
 const REVIEW_SYS = `[[review]] You check an agent's work before a person sees it. Be strict and specific.
 Check: every fact, name, email and number is supported by the tool results (no inventions); drafts follow the skills and instructions given; no draft goes to someone already contacted or who asked to stop; writing is specific, short and human with no AI tells; the answer says honestly what was and was not done.
@@ -112,16 +122,18 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
       ...(await history(d, Number(run.thread_id), runId)),
       { role: 'user', content: run.ask },
     ]
-    // first turn: plan before acting
+    // first turn: plan before acting (kept if a pause interrupted it)
     if (!run.messages && !plan) {
       const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, await strongest(d, a.model), PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${run.ask}`, 600)
       tin += p.usage.prompt_tokens; tout += p.usage.completion_tokens
       const steps = (p.data?.steps ?? []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 8)
       if (steps.length) {
         plan = { goal: String(p.data?.goal ?? run.ask).slice(0, 300), done_when: String(p.data?.done_when ?? '').slice(0, 300), steps: steps.map((text) => ({ text, status: 'todo' as const })) }
-        await d.sql(`update runs set plan = $2 where id = $1`, [runId, JSON.stringify(plan)])
-        msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
+        await d.sql(`update runs set plan = $2, tokens_in = $3, tokens_out = $4 where id = $1`, [runId, JSON.stringify(plan), tin, tout])
       }
+    }
+    if (!run.messages && plan) {
+      msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
     }
     const ctx: Ctx = {
       d, ws, kind: a.kind, runId, dailyLimit: a.daily_limit, approvalsMade: Number(run.approvals_made),
@@ -134,7 +146,7 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
-    const rep = await chat(d, a.model, msgs, tools.map((t) => t.spec))
+    const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec))
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
@@ -166,6 +178,13 @@ export async function advance(d: Deps, ws: string, runId: number): Promise<strin
       [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null])
     return 'running'
   } catch (e) {
+    if (e instanceof Busy) {
+      // a pause: keep what was done, try again after the wait (browser or cron)
+      await d.sql(`update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, touched_at = $5 where id = $1`, [runId, new Date(d.now().getTime() + e.waitSec * 1000), tin, tout, d.now()])
+      const [last] = await d.sql<{ text: string }>(`select text from steps where run_id = $1 order by id desc limit 1`, [runId])
+      if (!last?.text.startsWith('Groq is busy')) await step('clock', `Groq is busy, carrying on in ${e.waitSec}s`)
+      return 'running'
+    }
     await step('x', (e as Error).message, 'failed')
     await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, messages = null, lock_until = null where id = $1`,
       [runId, (e as Error).message, tin, tout, d.now()])

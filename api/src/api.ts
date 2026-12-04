@@ -151,8 +151,13 @@ export function makeApi(w: Wiring) {
     } catch (e) { return c.json({ error: (e as Error).message }, 400) }
   })
   app.post('/runs/:id/advance', async (c) => {
-    const status = await advance(c.get('d'), ws(c), Number(c.req.param('id')))
-    return status === 'missing' ? c.json({ error: 'No such run.' }, 404) : c.json({ status })
+    const d = c.get('d'), id = Number(c.req.param('id'))
+    const status = await advance(d, ws(c), id)
+    if (status === 'missing') return c.json({ error: 'No such run.' }, 404)
+    // paused (Groq busy, or another caller has the turn): say how long to wait
+    const [r] = await d.sql<{ lock_until: Date | null }>(`select lock_until from runs where id = $1`, [id])
+    const wait = status === 'running' && r?.lock_until ? Math.max(0, Math.ceil((new Date(r.lock_until).getTime() - d.now().getTime()) / 1000)) : 0
+    return c.json({ status, wait })
   })
 
   // runs

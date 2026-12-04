@@ -30,6 +30,20 @@ export function bestOf(available: string[]): string | null {
 
 // Groq answers 429 when busy and 5xx when it stumbles: wait and try again,
 // twice, before giving up.
+// Groq is busy (its per-minute limit); the run pauses this long and carries on.
+export class Busy extends Error {
+  constructor(public waitSec: number, message: string) { super(message) }
+}
+
+// How long Groq asks us to wait: the Retry-After header, or "try again in 4.49s".
+export function waitFor(r: Response, message = ''): number {
+  const h = Number(r.headers.get('retry-after'))
+  if (h > 0) return Math.ceil(h)
+  const m = /try again in (?:(\d+)m)?([\d.]+)s/i.exec(message)
+  return m ? Math.ceil(Number(m[1] ?? 0) * 60 + Number(m[2])) : 10
+}
+
+// Short waits happen here; anything longer becomes a pause the run resumes from.
 async function post(d: Deps, body: unknown) {
   for (let attempt = 0; ; attempt++) {
     const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -37,12 +51,12 @@ async function post(d: Deps, body: unknown) {
       headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
-    if ((r.status === 429 || r.status >= 500) && attempt < 2) {
-      const wait = Math.min(Number(r.headers.get('retry-after')) * 1000 || 1500 * (attempt + 1), 6000)
-      await new Promise((res) => setTimeout(res, wait))
-      continue
-    }
     const json = (await r.json().catch(() => ({}))) as { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+    if (r.status === 429 || r.status >= 500) {
+      const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
+      if (attempt < 2 && wait <= 8) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
+      if (r.status === 429) throw new Busy(Math.min(wait + 1, 120), json.error?.message ?? 'Groq is busy')
+    }
     return { r, body: json }
   }
 }

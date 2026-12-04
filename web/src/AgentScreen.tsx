@@ -273,10 +273,12 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     driving.current = id
     let stop = false
     ;(async () => {
-      for (let i = 0; i < 12 && !stop; i++) {
-        const r = await api<{ status: string }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error' }))
+      for (let i = 0; i < 60 && !stop; i++) {
+        const r = await api<{ status: string; wait?: number }>(`/runs/${id}/advance`, { body: {} }).catch(() => ({ status: 'error', wait: 0 }))
         thread.reload()
         if (r.status !== 'running') break
+        // Groq asked us to wait: pause, then carry on
+        if (r.wait) await new Promise((res) => setTimeout(res, Math.min(r.wait!, 120) * 1000 + 300))
       }
       driving.current = null
       // a run can change the agent (a model Groq retired is replaced)

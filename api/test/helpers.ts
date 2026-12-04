@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string } } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -38,6 +38,11 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
     if (url.includes('api.groq.com/openai/v1/models')) return json({ data: (opts.available ?? ['openai/gpt-oss-120b', 'llama-3.1-8b-instant', 'whisper-large-v3']).map((id) => ({ id, active: true })) })
     if (url.includes('api.groq.com') && opts.retired?.includes(body?.model)) return json({ error: { message: `The model \`${body.model}\` does not exist or you do not have access to it.`, code: 'model_not_found' } }, 404)
+    // Groq's per-minute limit, the first few times
+    if (url.endsWith('/chat/completions') && opts.busy && opts.busy.times > 0) {
+      opts.busy.times--
+      return json({ error: { message: `Rate limit reached for model on tokens per minute (TPM). Please try again in ${opts.busy.wait}. Need more tokens?`, code: 'rate_limit_exceeded' } }, 429)
+    }
     // the planning and review calls answer from opts, apart from the agent's script
     const sys0 = String(body?.messages?.[0]?.content ?? '')
     if (url.includes('api.groq.com') && sys0.startsWith('[[plan]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.plan ?? { steps: [] }) } }], usage: { prompt_tokens: 50, completion_tokens: 10 } })
