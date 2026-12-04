@@ -140,6 +140,15 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
           </div>
         ))}
       </aside>
+      {/* phones: the main places at the bottom, within thumb's reach */}
+      <nav className="tabbar" aria-label="Main">
+        <button className={screen.page === 'home' ? 'on' : ''} onClick={() => go('#/home')}><Icon name="home" /><span>Home</span></button>
+        <button className={screen.page === 'inbox' ? 'on' : ''} onClick={() => go('#/inbox')}><span className="tab-ic"><Icon name="inbox" />{waiting > 0 && <i className="tab-count">{waiting > 99 ? '99+' : waiting}</i>}</span><span>Inbox</span></button>
+        <button className="tab-new" onClick={() => setPicking(true)} aria-label="New chat"><Icon name="plus" /></button>
+        <button className={screen.page === 'mail' ? 'on' : ''} onClick={() => go('#/mail')}><Icon name="mail" /><span>Mail</span></button>
+        <button className={side ? 'on' : ''} onClick={() => setSide((v) => !v)} aria-expanded={side}><Icon name="menu" /><span>More</span></button>
+      </nav>
+      {picking && <div className="tab-picker"><AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} /></div>}
       <Palette places={places} open={palette} onClose={() => setPalette(false)} />
       <Toaster />
       <main className="main">
