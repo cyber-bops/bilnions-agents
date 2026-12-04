@@ -22,7 +22,7 @@ export async function requestCode(d: Deps, emailIn: string): Promise<{ ok: boole
   await d.sql(`insert into login_codes (email, code_hash, tries, expires_at) values ($1, $2, 0, $3)
                on conflict (email) do update set code_hash = excluded.code_hash, tries = 0, expires_at = excluded.expires_at`,
     [email, await sha256(`${email}:${code}`), new Date(d.now().getTime() + CODE_MIN * 60_000)])
-  await send(d, { from: d.env.LOGIN_FROM, to: email, subject: `Your Zome Agents code: ${code}`, text: `Your sign-in code is ${code}. It works for ${CODE_MIN} minutes.\n\nIf you did not ask for it, ignore this email.` })
+  await send(d, { from: d.env.LOGIN_FROM, to: email, subject: `Your Bilnions code: ${code}`, text: `Your sign-in code is ${code}. It works for ${CODE_MIN} minutes.\n\nIf you did not ask for it, ignore this email.` })
   return { ok: true }
 }
 

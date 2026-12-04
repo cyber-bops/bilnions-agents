@@ -11,7 +11,7 @@ import { api, useHome, whenSignedOut } from './api'
 
 function Logo() {
   return (
-    <svg className="logo" viewBox="0 0 48 48" aria-label="Zome Agents">
+    <svg className="logo" viewBox="0 0 48 48" aria-label="Bilnions">
       <path d="M25.5 4.2c10.6.6 18.6 9.4 18.3 20.4-.3 10.9-9.6 19.6-20.6 19.2C12.5 43.4 4 34.4 4.3 23.6 4.6 12.5 14.4 3.6 25.5 4.2z" />
     </svg>
   )
@@ -85,7 +85,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   return (
     <div className="shell">
       <header className="top">
-        <div className="brand"><Logo /><span className="brand-name">Zome <span className="mute">Agents</span></span></div>
+        <div className="brand"><Logo /><span className="brand-name">Bilnions</span></div>
         <nav className="crew" aria-label="Agents">
           <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
         </nav>

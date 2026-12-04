@@ -27,7 +27,7 @@ export function SignIn({ onIn }: { onIn: () => void }) {
         <div className="signin-crew">
           {BILNIONS.map((b, i) => <Bilnion key={b.kind} agent={b} size={44} delay={i * 120} mood={sent ? 'happy' : 'calm'} />)}
         </div>
-        <h1>{sent ? 'Check your email' : 'Sign in to Zome Agents'}</h1>
+        <h1>{sent ? 'Check your email' : 'Sign in to Bilnions'}</h1>
         <p className="about">{sent ? <>If <b>{email}</b> can sign in, a six-digit code is on its way. It works for 10 minutes.</> : 'We will email you a code. No password needed.'}</p>
         {!sent ? (
           <label className="field"><b>Email</b>

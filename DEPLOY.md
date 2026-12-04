@@ -1,4 +1,4 @@
-# Deploying Zome Agents
+# Deploying Bilnions
 
 Everything runs on free tiers: Cloudflare Pages (the dashboard), a Cloudflare
 Worker (the API, the schedules, and incoming replies), Neon (Postgres), Groq (the
