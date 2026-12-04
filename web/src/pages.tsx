@@ -141,47 +141,95 @@ export function Inbox() {
   )
 }
 
+// Initials on a soft colour picked from the name, so each sender is easy to spot.
+const TINTS = [['#FFF1E9', '#C2410C'], ['#E9F8F0', '#08804A'], ['#EEF0FF', '#3B47D9'], ['#FFEDF8', '#B5267F'], ['#F3EFFF', '#6D3FD6'], ['#EAF6FB', '#0B6E99']]
+function Avatar({ name }: { name: string }) {
+  const n = [...name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7)
+  const [bg, fg] = TINTS[n % TINTS.length]
+  const ini = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('')
+  return <span className="mavatar" style={{ background: bg, color: fg }} aria-hidden="true">{ini || '?'}</span>
+}
+const when = (iso: string) => {
+  const d = new Date(iso), today = new Date()
+  return d.toDateString() === today.toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+}
+
 export function Mail() {
-  const [dir, setDir] = useState<'in' | 'out'>('in')
-  const q = useApi<Message[]>(`/messages?direction=${dir}`, 30_000)
+  const q = useApi<Message[]>('/messages?limit=300', 30_000)
+  const settings = useApi<{ from_address: string; forward_to: string }>('/settings').data
+  const [box, setBox] = useState<'in' | 'out'>('in')
   const [open, setOpen] = useState<number | null>(null)
-  const settings = useApi<{ from_address: string; forward_to: string; reply_domain: string }>('/settings').data
-  const m = q.data?.find((x) => x.id === open) ?? null
+  const [find, setFind] = useState('')
+  const all = q.data ?? []
+  const counts = { in: all.filter((m) => m.direction === 'in').length, out: all.filter((m) => m.direction === 'out').length }
+  const f = find.trim().toLowerCase()
+  const list = all.filter((m) => m.direction === box && (!f || [m.business, m.from_addr, m.to_addr, m.subject, m.body].some((x) => x?.toLowerCase().includes(f))))
+  const sel = list.find((m) => m.id === open) ?? list[0] ?? null
+  // the whole exchange with that contact (or that address), oldest first
+  const other = (m: Message) => (m.direction === 'in' ? m.from_addr : m.to_addr).toLowerCase()
+  const convo = sel ? all.filter((m) => (sel.contact_id ? m.contact_id === sel.contact_id : other(m) === other(sel))).sort((x, y) => x.created_at.localeCompare(y.created_at)) : []
+  const nameOf = (m: Message) => m.business ?? other(m)
+  const us = settings?.from_address.replace(/\s*<.*/, '') ?? 'Zome'
+
   return (
-    <div className="mail">
-      <aside className="mail-boxes">
-        <p className="group-name">Mailbox</p>
-        <button className={`item${dir === 'in' ? ' on' : ''}`} onClick={() => { setDir('in'); setOpen(null) }}><Icon name="inbox" /><span className="grow">Replies</span></button>
-        <button className={`item${dir === 'out' ? ' on' : ''}`} onClick={() => { setDir('out'); setOpen(null) }}><Icon name="mail" /><span className="grow">Sent</span></button>
-        {settings && <p className="note box-note">Outreach goes from {settings.from_address.replace(/.*</, '').replace('>', '')}. Replies come back here, and a copy goes to {settings.forward_to}.</p>}
-      </aside>
-      <section className="mail-list">
-        {!q.data ? <Loading error={q.error} /> : !q.data.length ? (
-          <Empty icon={dir === 'in' ? 'inbox' : 'mail'} title={dir === 'in' ? 'No replies yet' : 'Nothing sent yet'} text={dir === 'in' ? 'When someone answers an outreach email, the reply lands here and their contact moves to Replied.' : 'Emails you approve are sent from here and listed with each contact.'} />
-        ) : (
-          <div className="mail-split">
-            <ul className="mail-items">
-              {q.data.map((x) => (
-                <li key={x.id}><button className={open === x.id ? 'on' : ''} onClick={() => setOpen(x.id)}>
-                  <span className="mi-top"><b className="ell">{x.business ?? (dir === 'in' ? x.from_addr : x.to_addr)}</b><span className="mute small">{ago(x.created_at)}</span></span>
-                  <span className="ell">{x.subject}</span>
-                  <span className="mute ell small">{x.body.slice(0, 120)}</span>
-                </button></li>
-              ))}
-            </ul>
-            <article className="mail-read">
-              {m ? (
-                <>
-                  <h2>{m.subject}</h2>
-                  <p className="mute small">{dir === 'in' ? `From ${m.from_addr}` : `To ${m.to_addr}`} · {new Date(m.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</p>
-                  <pre className="body">{m.body}</pre>
-                  {dir === 'in' && <a className="btn" href={`mailto:${m.from_addr}?subject=${encodeURIComponent(m.subject.startsWith('Re:') ? m.subject : `Re: ${m.subject}`)}`}><Icon name="mail" />Reply</a>}
-                </>
-              ) : <p className="mute pick-one">Pick a message to read it.</p>}
-            </article>
-          </div>
-        )}
-      </section>
+    <div className="mailx">
+      <div className="mbar">
+        <div className="mtabs" role="tablist">
+          {(['in', 'out'] as const).map((k) => (
+            <button key={k} role="tab" aria-selected={box === k} className={box === k ? 'on' : ''} onClick={() => { setBox(k); setOpen(null) }}>
+              <Icon name={k === 'in' ? 'inbox' : 'mail'} />{k === 'in' ? 'Replies' : 'Sent'}{q.data && <span className="n">{counts[k]}</span>}
+            </button>
+          ))}
+        </div>
+        <label className="search"><Icon name="search" /><input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search mail" aria-label="Search mail" /></label>
+      </div>
+
+      {!q.data ? <Loading error={q.error} /> : !list.length ? (
+        <Empty icon={box === 'in' ? 'inbox' : 'mail'} title={f ? 'No matches' : box === 'in' ? 'No replies yet' : 'Nothing sent yet'}
+          text={f ? 'Try another word.' : box === 'in' ? `When someone answers an outreach email, it lands here and their contact moves to Replied.${settings ? ` A copy also goes to ${settings.forward_to}.` : ''}` : 'Emails you approve are sent and listed here.'} />
+      ) : (
+        <div className="mpanes">
+          <ul className="mlist2">
+            {list.map((m) => (
+              <li key={m.id}>
+                <button className={sel?.id === m.id ? 'on' : ''} onClick={() => setOpen(m.id)}>
+                  <Avatar name={nameOf(m)} />
+                  <span className="mmeta">
+                    <span className="mtop"><b className="ell">{nameOf(m)}</b><time>{when(m.created_at)}</time></span>
+                    {m.business && <span className="maddr ell">{other(m)}</span>}
+                    <span className="msubj ell">{m.subject}</span>
+                    <span className="mprev">{m.body.replace(/\s+/g, ' ').slice(0, 140)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <article className="mread">
+            {sel && (
+              <>
+                <h2>{sel.subject}</h2>
+                {convo.map((m) => (
+                  <section key={m.id} className={`mmsg${m.id === sel.id ? ' cur' : ''}`}>
+                    <header>
+                      {m.direction === 'in' ? <Avatar name={nameOf(m)} /> : <span className="mavatar us" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="18" fill="#0A0A0B" /><rect x="21.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /><rect x="35.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /></svg></span>}
+                      <span className="mfrom"><b>{m.direction === 'in' ? nameOf(m) : us}</b><span className="mute">{m.direction === 'in' ? m.from_addr : `to ${m.to_addr}`}</span></span>
+                      <time className="mute">{new Date(m.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
+                    </header>
+                    {m.subject !== sel.subject && <p className="msub2">{m.subject}</p>}
+                    <pre className="body">{m.body}</pre>
+                  </section>
+                ))}
+                {sel.direction === 'in' && (
+                  <div className="mact">
+                    <a className="btn" href={`mailto:${sel.from_addr}?subject=${encodeURIComponent(sel.subject.startsWith('Re:') ? sel.subject : `Re: ${sel.subject}`)}`}><Icon name="mail" />Reply</a>
+                    {sel.contact_id && <a className="btn ghost" href="#/contacts">Open contact</a>}
+                  </div>
+                )}
+              </>
+            )}
+          </article>
+        </div>
+      )}
     </div>
   )
 }
