@@ -1,6 +1,7 @@
 import type { Deps } from './env'
 import type { ToolSpec } from './groq'
 import { EMAIL_RE, lagos, LAGOS_OFFSET_MIN } from './util'
+import * as zome from './zome'
 
 // What an agent can do. Each tool says what it does in plain words (that line
 // becomes a step in the run), checks its input, and returns text for the model.
@@ -222,6 +223,30 @@ const remember: Tool = {
   },
 }
 
+// Zome's own data, read only (Zome ADR-0072)
+const zomeBusinesses: Tool = {
+  spec: fn('zome_businesses', "Read Zome's partner businesses: status (onboarding, in_review, active, suspended, rejected), days waiting, and what each still has to do.", {
+    status: { type: 'string', enum: ['onboarding', 'in_review', 'active', 'suspended', 'rejected'], description: 'Only businesses with this status' },
+  }, []),
+  icon: 'search', step: (a) => (a.status ? `Reading Zome businesses ${String(a.status).replace('_', ' ')}` : 'Reading Zome businesses'),
+  async run(c, a) { return zome.businesses(c.d, a.status) },
+}
+const zomeOverview: Tool = {
+  spec: fn('zome_overview', "Read Zome's figures for recent days: people, Care Purses, top-ups, payments, payouts, businesses and the review queue.", { days: { type: 'number', description: 'How many days back (default 7)' } }, []),
+  icon: 'chart', step: (a) => `Reading Zome's figures for the last ${Number(a.days) || 7} days`,
+  async run(c, a) { return zome.overview(c.d, Math.min(Math.max(Number(a.days) || 7, 1), 90)) },
+}
+const zomeMoney: Tool = {
+  spec: fn('zome_money', "Read Zome's ledger totals by account type, with Kora's and Bachs's live balances and whether they cover what is owed.", {}, []),
+  icon: 'chart', step: () => "Reading Zome's ledger and the Kora and Bachs balances",
+  async run(c) { return zome.money(c.d) },
+}
+const zomeMoneyChecks: Tool = {
+  spec: fn('zome_money_checks', 'Read the daily reconciliation of the ledger against Kora and Bachs: each day\'s check and the items still open.', { days: { type: 'number', description: 'How many days back (default 14)' } }, []),
+  icon: 'check', step: () => 'Reading the daily checks against Kora and Bachs',
+  async run(c, a) { return zome.moneyChecks(c.d, Math.min(Math.max(Number(a.days) || 14, 1), 31)) },
+}
+
 const note: Tool = {
   spec: fn('note', 'Record a short finding or a step you took, so the person can follow your work.', { text: str('One line') }, ['text']),
   icon: 'file', step: (a) => String(a.text).slice(0, 160),
@@ -232,12 +257,19 @@ const note: Tool = {
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
   dome: [searchPlaces, findEmail, saveContact, listContacts, readMessages, draftEmail, remember, note],
-  bean: [listContacts, readMessages, draftEmail, remember, note],
-  block: [remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, draftEmail, remember, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, remember, note],
   capsule: [draftPost, remember, note],
 }
 
-export const NOT_CONNECTED: Record<string, string> = {
-  bean: 'Zome\'s partner data is not connected to you yet, so you cannot read businesses in verification. Say so plainly if asked. You can read contacts and email replies, and draft follow-ups.',
-  block: 'Zome\'s ledger, Bachs and Kora are not connected to you yet, so you cannot read payouts or balances. Say so plainly if asked; never invent figures.',
+// Said to an agent whose data is not connected, so it says so rather than guess.
+export function notConnected(kind: string, env: { ZOME_API_KEY?: string }): string {
+  if (env.ZOME_API_KEY) {
+    if (kind === 'block') return 'You read Zome through tools; money is in naira. You can only read: never claim to have moved money, paid anyone or changed anything.'
+    if (kind === 'bean') return 'You read Zome through tools, read only. To nudge a business owner, say what to send; owners\' contact details are not shared with you.'
+    return ''
+  }
+  if (kind === 'bean') return "Zome's partner data is not connected to you yet (no ZOME_API_KEY), so you cannot read businesses in onboarding. Say so plainly if asked. You can read contacts and email replies, and draft follow-ups."
+  if (kind === 'block') return "Zome's ledger, Bachs and Kora are not connected to you yet (no ZOME_API_KEY), so you cannot read payouts or balances. Say so plainly if asked; never invent figures."
+  return ''
 }

@@ -6,7 +6,11 @@ import { api, useApi, useHome, needs, refreshHome, ago, type AgentRow, type Thre
 import { ApprovalItem, Rich } from './Approval'
 
 export function Dot({ c, size = 34 }: { c: Connector; size?: number }) {
-  return <span className="cdot" style={{ width: size, height: size, color: c.tint }} title={c.name}><Icon name={c.glyph} /></span>
+  return (
+    <span className={`cdot${c.logo ? ' logo' : ''}`} style={{ width: size, height: size, color: c.tint }} title={c.name}>
+      {c.logo ? <img src={c.logo} alt="" /> : <Icon name={c.glyph} />}
+    </span>
+  )
 }
 
 // A section of the right panel that folds open and shut, as in Gumloop.
@@ -63,7 +67,7 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (id: string
 }
 
 // Which backend connector each listed connector is.
-const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'OpenStreetMap': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
+const CONN_ID: Record<string, string> = { 'Email (usezome.com)': 'email', 'OpenStreetMap': 'places', 'Zome partners': 'partners', 'Zome ledger': 'ledger', Bachs: 'bachs', Kora: 'kora', X: 'x', LinkedIn: 'linkedin', Instagram: 'instagram' }
 const SCHEDULES = ['Every day at 07:00', 'Every day at 09:00', 'Weekdays at 08:30', 'Mondays at 10:00', 'Only when I ask']
 
 function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p: Partial<AgentRow>) => void; kind: Kind; runs: ThreadRow[] | null; current: number | null }) {
@@ -146,8 +150,8 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
 // Ideas for a first ask, matched to what each agent can do today.
 const STARTERS: Record<Kind, string[]> = {
   dome: ['Find private clinics in Lekki, find their email addresses on their websites, and draft a first email to each.', 'Who has replied, and what should I say back?'],
-  bean: ['Which contacts have we emailed but not heard back from? Draft a short follow-up for each.', 'Summarise where our contacts stand.'],
-  block: ['What do you need from me to start reconciling payouts?'],
+  bean: ['Which businesses are stuck in onboarding, and what is each one missing?', 'Which contacts have we emailed but not heard back from? Draft a short follow-up for each.'],
+  block: ['Does Kora cover what we owe businesses today?', 'Anything open from the daily checks against Kora and Bachs?'],
   capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
 }
 

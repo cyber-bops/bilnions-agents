@@ -18,22 +18,22 @@ export const MODELS = [
   { id: 'openai/gpt-oss-20b', label: 'Fastest', name: 'GPT-OSS 20B' },
 ] as const
 
-export type Connector = { name: string; tint: string; glyph: 'mail' | 'pin' | 'z' | 'bank' | 'card' | 'post' | 'chart' }
+export type Connector = { name: string; tint: string; glyph: 'mail' | 'pin' | 'z' | 'bank' | 'card' | 'post' | 'chart'; logo?: string }
 export type Skill = { name: string; icon: 'search' | 'mail' | 'clock' | 'file' | 'chart' | 'check' }
 
 export type Config = { model: string; instructions: string; connectors: Connector[]; skills: Skill[]; approvals: boolean; schedule: string; dailyLimit: number }
 
 const C = {
-  email: { name: 'Email (usezome.com)', tint: '#4F6BFF', glyph: 'mail' },
-  places: { name: 'OpenStreetMap', tint: '#21B46B', glyph: 'pin' },
-  partners: { name: 'Zome partners', tint: '#FF5FCB', glyph: 'z' },
-  ledger: { name: 'Zome ledger', tint: '#1F1F23', glyph: 'z' },
-  bachs: { name: 'Bachs', tint: '#3B5BDB', glyph: 'bank' },
-  kora: { name: 'Kora', tint: '#7048E8', glyph: 'card' },
-  x: { name: 'X', tint: '#1F1F23', glyph: 'post' },
-  linkedin: { name: 'LinkedIn', tint: '#0A66C2', glyph: 'post' },
-  instagram: { name: 'Instagram', tint: '#E1306C', glyph: 'post' },
-  analytics: { name: 'Analytics', tint: '#FF6A1F', glyph: 'chart' },
+  email: { name: 'Email (usezome.com)', tint: '#4F6BFF', glyph: 'mail', logo: '/logos/resend.svg' },
+  places: { name: 'OpenStreetMap', tint: '#21B46B', glyph: 'pin', logo: '/logos/openstreetmap.svg' },
+  partners: { name: 'Zome partners', tint: '#FF5FCB', glyph: 'z', logo: '/logos/zome.svg' },
+  ledger: { name: 'Zome ledger', tint: '#1F1F23', glyph: 'z', logo: '/logos/zome.svg' },
+  bachs: { name: 'Bachs', tint: '#3B5BDB', glyph: 'bank', logo: '/logos/bachs.svg' },
+  kora: { name: 'Kora', tint: '#7048E8', glyph: 'card', logo: '/logos/kora.svg' },
+  x: { name: 'X', tint: '#1F1F23', glyph: 'post', logo: '/logos/x.svg' },
+  linkedin: { name: 'LinkedIn', tint: '#0A66C2', glyph: 'post', logo: '/logos/linkedin.svg' },
+  instagram: { name: 'Instagram', tint: '#E1306C', glyph: 'post', logo: '/logos/instagram.svg' },
+  analytics: { name: 'Analytics', tint: '#FF6A1F', glyph: 'chart', logo: '/logos/analytics.svg' },
 } satisfies Record<string, Connector>
 
 export const CONFIG: Record<Kind, Config> = {

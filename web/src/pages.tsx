@@ -457,9 +457,9 @@ export function Skills() {
 const HOW: Record<string, { id: string; how: string }> = {
   'Email (usezome.com)': { id: 'email', how: 'npx wrangler secret put RESEND_API_KEY' },
   OpenStreetMap: { id: 'places', how: 'Free, no key. Map data © OpenStreetMap contributors.' },
-  'Zome partners': { id: 'partners', how: 'Coming next: read-only access to partner onboarding' },
-  'Zome ledger': { id: 'ledger', how: 'Coming next: read-only access to the ledger' },
-  Bachs: { id: 'bachs', how: 'Coming next' }, Kora: { id: 'kora', how: 'Coming next' },
+  'Zome partners': { id: 'partners', how: 'npx wrangler secret put ZOME_API_KEY' },
+  'Zome ledger': { id: 'ledger', how: 'npx wrangler secret put ZOME_API_KEY' },
+  Bachs: { id: 'bachs', how: 'Read through Zome: needs ZOME_API_KEY' }, Kora: { id: 'kora', how: 'Read through Zome: needs ZOME_API_KEY' },
   X: { id: 'x', how: 'Coming next: posts are copied by hand for now' }, LinkedIn: { id: 'linkedin', how: 'Coming next: posts are copied by hand for now' },
   Instagram: { id: 'instagram', how: 'Coming next: posts are copied by hand for now' }, Analytics: { id: 'analytics', how: 'Coming next' },
 }
@@ -474,7 +474,7 @@ export function Connectors() {
       {q.error && <p className="err" role="alert">{q.error}</p>}
       <div className="grid3">
         <div className="tile conn">
-          <div className="tile-top"><span className="cdot" style={{ width: 36, height: 36, color: '#F55036' }}><Icon name="bolt" /></span><span className={`tag ${groq?.connected ? 'approved' : 'off'}`}>{groq ? (groq.connected ? 'Connected' : 'Not connected') : '…'}</span></div>
+          <div className="tile-top"><span className="cdot logo" style={{ width: 36, height: 36 }}><img src="/logos/groq.svg" alt="" /></span><span className={`tag ${groq?.connected ? 'approved' : 'off'}`}>{groq ? (groq.connected ? 'Connected' : 'Not connected') : '…'}</span></div>
           <b>Groq</b>
           <span className="used">The models every agent thinks with</span>
           {groq && !groq.connected && <code className="how">npx wrangler secret put GROQ_API_KEY</code>}

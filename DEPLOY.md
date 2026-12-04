@@ -74,6 +74,20 @@ checks the signature, fetches the text from Resend, files the reply against
 its thread (the contact moves to Replied; a "stop" goes on the do-not-contact
 list), and sends a copy to `bops@usezome.com`.
 
+## 6. Zome (Tidy and Ledger read Zome)
+
+Zome's API has a read-only window for these agents (Zome ADR-0072). Bilnions
+holds a key, and Zome holds only the key's SHA-256. From a terminal with both
+`wrangler` (in `api/`) and `flyctl` signed in, run this line. The key is never
+shown on screen:
+
+```sh
+KEY=$(openssl rand -hex 32); printf %s "$KEY" | npx wrangler secret put ZOME_API_KEY && flyctl secrets set ZOME_AGENTS_KEY_SHA256=$(printf %s "$KEY" | shasum -a 256 | cut -d' ' -f1) -a myzome-api; unset KEY
+```
+
+Zome must be running the version with ADR-0072 (`treasury` merged into `main`
+and deployed). To revoke access, unset `ZOME_AGENTS_KEY_SHA256` on Fly.
+
 ## Check it works
 
 1. Open https://agents.usezome.com and sign in with the code that is emailed

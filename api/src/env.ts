@@ -9,6 +9,9 @@ export type Env = {
   // a Full access Resend key, used only to read received replies (a Sending
   // access key cannot); falls back to RESEND_API_KEY
   RESEND_READ_KEY?: string
+  // Zome's read-only window for agents (Zome ADR-0072)
+  ZOME_API_KEY?: string
+  ZOME_API_URL?: string
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string
   // outreach sends from here; replies come back to replies+<id>@REPLY_DOMAIN

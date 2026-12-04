@@ -1,6 +1,6 @@
 import type { Deps } from './env'
 import { chat, type Msg } from './groq'
-import { TOOLS, NOT_CONNECTED, type Ctx } from './tools'
+import { TOOLS, notConnected, type Ctx } from './tools'
 import { decide } from './approvals'
 
 // A run is one ask in a conversation. It advances one turn at a time: each
@@ -27,7 +27,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     'Nothing you draft is sent until the person approves it. Write emails short, warm and specific, in plain English.',
     'When the person tells you a lasting preference or decision, or you learn something that will matter in later runs, use the remember tool.',
     'Finish with a short answer: one line saying what you found or did, then a few lines starting with a bold label like **Who:**, **What I did:** or **Next:**.',
-    NOT_CONNECTED[a.kind] ?? '',
+    notConnected(a.kind, d.env),
     a.instructions ? `The person's standing instructions: ${a.instructions}` : '',
     ...skills.map((s) => `Skill "${s.name}": ${s.instructions}`),
     mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text}`).join('\n')}` : '',

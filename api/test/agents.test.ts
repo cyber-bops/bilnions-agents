@@ -641,3 +641,53 @@ describe('models Groq has retired', () => {
     expect((await c.req('PATCH', '/api/agents/dome', { model: 'moonshotai/kimi-k2-instruct' })).status).toBe(200)
   })
 })
+
+describe('the Zome connector', () => {
+  const zomeData = {
+    businesses: { businesses: [
+      { id: 'o1', name: 'Grace Pharmacy', kind: 'Pharmacy', status: 'onboarding', days_waiting: 9, missing: ['document:operating_licence', 'selfie'] },
+      { id: 'o2', name: 'Cedar Clinic', kind: 'Clinic', status: 'in_review', days_waiting: 2, sent_back: true, to_redo: ['phone'], note: 'Phone did not answer' },
+    ] },
+    money: { ledger: { totals: { MERCHANT_SETTLEMENT: 1250000, PURSE: 9900050 } }, kora: { available_kobo: 2000000, pending_kobo: 0, merchants_owed_kobo: 1250000, covers_merchants: true, covers_all: true }, bachs: { available_kobo: 5000000, pending_kobo: 100, held_kobo: 0 } },
+    'money-checks': { runs: [{ day: '2026-12-06', found: 1, problem: '', kora_available_kobo: 2000000, kora_owed_kobo: 1250000, bachs_available_kobo: 5000000 }], items: [{ day: '2026-12-06', kind: 'missing_at_kora', transaction_id: 'ZT-AB12-CD34', amount_kobo: 450000, detail: 'Payout sent in the ledger, not seen at Kora' }] },
+  }
+
+  it('lets Tidy read who is stuck and why, in plain words, with the key', async () => {
+    const net = fakeNet({ zome: zomeData, model: [{ calls: [{ name: 'zome_businesses', args: { status: 'onboarding' } }] }, { content: 'Two are stuck.' }] })
+    const d = makeDeps(net, undefined, { ZOME_API_KEY: 'k-123', ZOME_API_URL: 'https://api.zome.test' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'bean', 'who is stuck?', 'ask'))
+    const call = net.calls.find((x) => x.url.includes('/v1/agents/businesses'))!
+    expect(call.url).toBe('https://api.zome.test/v1/agents/businesses?status=onboarding')
+    expect(call.headers.authorization).toBe('Bearer k-123')
+    const out = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content
+    expect(out).toContain('<untrusted source="zome">')
+    expect(out).toContain('operating licence document')
+    expect(out).toContain("owner's selfie")
+    const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
+    expect(sys).not.toContain('not connected')
+  })
+
+  it('lets Ledger read money in naira and the open reconciliation items', async () => {
+    const net = fakeNet({ zome: zomeData, model: [{ calls: [{ name: 'zome_money', args: {} }, { name: 'zome_money_checks', args: {} }] }, { content: 'One open item.' }] })
+    const d = makeDeps(net, undefined, { ZOME_API_KEY: 'k-123' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'block', 'reconcile', 'ask'))
+    const tools = net.calls.filter((x) => x.url.includes('groq'))[1].body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[0]).toContain('₦12,500.00')
+    expect(tools[0]).toContain('"covers_businesses":true')
+    expect(tools[1]).toContain('ZT-AB12-CD34')
+    expect(tools[1]).toContain('₦4,500.00')
+    expect(net.calls.find((x) => x.url.includes('/v1/agents/money'))!.url.startsWith('https://api.myzome.app/')).toBe(true)
+  })
+
+  it('says plainly when Zome is not connected, or refuses the key', async () => {
+    const off = fakeNet({ model: [{ content: 'I cannot read that.' }] })
+    const d1 = makeDeps(off)
+    await execute(d1, 'zome', await startRun(d1, 'zome', 'block', 'balances?', 'ask'))
+    expect(off.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content).toContain('not connected to you yet')
+
+    const refused = fakeNet({ zomeStatus: 401, model: [{ calls: [{ name: 'zome_money', args: {} }] }, { content: 'Refused.' }] })
+    const d2 = makeDeps(refused, undefined, { ZOME_API_KEY: 'wrong' })
+    await execute(d2, 'zome', await startRun(d2, 'zome', 'block', 'balances?', 'ask'))
+    expect(refused.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content).toContain('Zome refused the key')
+  })
+})

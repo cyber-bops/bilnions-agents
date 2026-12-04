@@ -26,7 +26,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[] } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -45,6 +45,11 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
       return json({ choices: [{ message: { role: 'assistant', content: t.content ?? null, tool_calls } }], usage: { prompt_tokens: 100, completion_tokens: 20 } })
     }
     if (url.includes('api.resend.com')) return opts.resendFails ? json({ message: 'domain not verified' }, 403) : json({ id: `re_${++n}` })
+    if (url.includes('/v1/agents/')) {
+      if (opts.zomeStatus) return json({ type: 'Unauthorized' }, opts.zomeStatus)
+      const path = url.split('/v1/agents/')[1].split('?')[0]
+      return opts.zome && path in opts.zome ? json(opts.zome[path]) : json({ error: 'no' }, 404)
+    }
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
     if (url.includes('overpass-api.de')) return json({ elements: opts.osm?.elements ?? [] })
     if (url.includes('places.googleapis.com')) return json({ places: opts.places ?? [] })
