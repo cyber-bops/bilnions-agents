@@ -212,7 +212,7 @@ export function Mail() {
                   <section key={m.id} className={`mmsg${m.id === sel.id ? ' cur' : ''}`}>
                     <header>
                       {m.direction === 'in' ? <Avatar name={nameOf(m)} /> : <span className="mavatar us" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="18" fill="#0A0A0B" /><rect x="21.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /><rect x="35.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /></svg></span>}
-                      <span className="mfrom"><b>{m.direction === 'in' ? nameOf(m) : us}</b><span className="mute">{m.direction === 'in' ? m.from_addr : `to ${m.to_addr}`}</span></span>
+                      <span className="mfrom"><b>{m.direction === 'in' ? nameOf(m) : us}</b>{(m.direction === 'out' || m.business) && <span className="mute">{m.direction === 'in' ? m.from_addr : `to ${m.to_addr}`}</span>}</span>
                       <time className="mute">{new Date(m.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
                     </header>
                     {m.subject !== sel.subject && <p className="msub2">{m.subject}</p>}
