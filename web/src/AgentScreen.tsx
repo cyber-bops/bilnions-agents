@@ -337,18 +337,23 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const [err, setErr] = useState<string | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  // what you just sent, shown at once while the server catches up
+  const [outbox, setOutbox] = useState<{ text: string; files: string[]; after: number } | null>(null)
   const send = async (text: string, attach: { name: string; text: string }[] = []) => {
     if (!text.trim()) return
     setSending(true); setErr(null)
+    setOutbox({ text, files: attach.map((f) => f.name), after: last?.id ?? 0 })
+    setAsk(''); setFiles([])
     try {
       const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text, files: attach, thread: thread.data?.thread_id ?? null } })
-      setAsk(''); setFiles([])
       const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
       if (location.hash === to) thread.reload(); else location.hash = to
       threads.reload(); refreshHome()
-    } catch (e) { setErr((e as Error).message) }
+    } catch (e) { setErr((e as Error).message); setOutbox(null); setAsk(text); setFiles(attach) }
     setSending(false)
   }
+  // the real message has arrived: drop the stand-in
+  useEffect(() => { if (outbox && last && last.id > outbox.after) setOutbox(null) }, [last?.id])
 
   // text files only (CSV, TXT, Markdown, JSON), small enough for the model
   const attach = async (list: FileList | null) => {
@@ -372,7 +377,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const edit = (text: string) => { setAsk(text); setTimeout(() => { input.current?.focus(); input.current?.setSelectionRange(text.length, text.length) }, 0) }
 
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs.length, last?.steps.length, last?.status, Math.floor(streamed.length / 200)])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs.length, last?.steps.length, last?.status, Math.floor(streamed.length / 200), outbox])
 
   const [mood, setMood] = useState<Mood>('happy')
   useEffect(() => {
@@ -419,7 +424,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
         )}
 
         {(threads.error || thread.error) && <p className="err" role="alert">{threads.error ?? thread.error}</p>}
-        {fresh && threads.data && (
+        {fresh && threads.data && !outbox && (
           <div className="starters">
             <p className="group-name">Try asking</p>
             {STARTERS[kind].map((s) => <button key={s} className="starter" onClick={() => send(s)} disabled={sending}><Icon name="up" />{s}</button>)}
@@ -432,6 +437,13 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
             onContinue={isLast ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
             onRetry={isLast ? () => send(askParts(r.ask).text) : undefined} onEdit={isLast ? edit : undefined} />
         })}
+        {outbox && (
+          <div className="run sending">
+            <div className="you"><span className="me">Y</span><b>You</b><span className="mute small">sending…</span></div>
+            <div className="ask"><p>{outbox.text}</p>{outbox.files.length > 0 && <div className="file-chips">{outbox.files.map((f) => <span key={f} className="file-chip"><Icon name="file" />{f}</span>)}</div>}</div>
+            <div className="by"><Bilnion agent={a} size={20} mood="curious" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="thinking mute small">Getting started</span></div>
+          </div>
+        )}
         <div ref={end} className="thread-end" />
 
         <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!live) send(ask, files) }}>
