@@ -188,7 +188,7 @@ function Rating({ r, onChange }: { r: RunDetail; onChange: () => void }) {
   )
 }
 
-function RunView({ r, a, modelOf, live, onChange, onContinue }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void; onContinue?: () => void }) {
+function RunView({ r, a, modelOf, live, onChange, onContinue, onRetry }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; onChange: () => void; onContinue?: () => void; onRetry?: () => void }) {
   const pending = r.approvals.filter((x) => x.status === 'pending').length
   const plan = r.plan
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
@@ -216,7 +216,12 @@ function RunView({ r, a, modelOf, live, onChange, onContinue }: { r: RunDetail; 
         ))}
         {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
       </ol>
-      {r.status === 'failed' && <p className="err" role="alert">This run stopped: {r.error}</p>}
+      {r.status === 'failed' && (
+        <div className="failed-box" role="alert">
+          <p className="err">This run stopped: {r.error}</p>
+          {onRetry && <button className="btn primary" onClick={onRetry}><Icon name="arrow" />Try again</button>}
+        </div>
+      )}
       {r.answer && <div className="answer"><Rich text={r.answer} /></div>}
       {r.review && (
         <div className={`review-chip ${r.review.verdict}`}>
@@ -362,7 +367,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
         )}
 
         {runs.map((r, i) => <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} onChange={() => { thread.reload(); refreshHome() }}
-          onContinue={i === runs.length - 1 ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined} />)}
+          onContinue={i === runs.length - 1 ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
+          onRetry={i === runs.length - 1 ? () => send(r.ask) : undefined} />)}
         <div ref={end} className="thread-end" />
 
         <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask) }}>
