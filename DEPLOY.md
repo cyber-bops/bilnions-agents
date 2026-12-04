@@ -39,15 +39,20 @@ npx wrangler deploy
 Who can sign in is set in `ALLOWED_EMAILS` in `api/wrangler.toml`
 (comma-separated). The other addresses are set there too.
 
-## 4. The dashboard (Cloudflare Pages)
+## 4. The dashboard (a Worker serving static files)
 
-1. Workers & Pages → Create → Pages → connect the GitHub repo.
-2. Set **Root directory** to `web`, **Build command** to `npm run build` and
-   **Output directory** to `dist`.
-3. Under Custom domains, add `agents.usezome.com`.
+1. DNS: in Cloudflare, go to usezome.com → DNS and add a record. Type `AAAA`,
+   name `agents`, IPv6 address `100::`, and Proxied (orange cloud) on. This
+   only gives the routes a hostname to answer on.
+2. Workers & Pages → Create application → From Git repository → pick the repo.
+   - Project name: `zome-agents-web`
+   - Build command: `npm run build`
+   - Deploy command: `npx wrangler deploy`
+   - Root directory (advanced): `web`
 
-The Worker's route (`agents.usezome.com/api/*`) sits in front of Pages, so the
-dashboard and the API share one domain and the sign-in cookie is first-party.
+`web/wrangler.toml` routes `agents.usezome.com/*` to the dashboard. The API's
+route `agents.usezome.com/api/*` is more specific, so it answers `/api`, and
+the sign-in cookie stays first-party.
 
 ## 5. Replies (Cloudflare Email Routing)
 

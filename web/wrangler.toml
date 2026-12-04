@@ -1,0 +1,10 @@
+# The dashboard: static files served by a Worker on agents.usezome.com.
+# The API Worker's route (agents.usezome.com/api/*) is more specific, so it
+# answers /api and this one answers everything else.
+name = "zome-agents-web"
+compatibility_date = "2024-12-01"
+routes = [{ pattern = "agents.usezome.com/*", zone_name = "usezome.com" }]
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
