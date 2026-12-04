@@ -602,3 +602,22 @@ a.review { text-decoration: none; }
 .cdot.logo { background: #fff; overflow: hidden; }
 .cdot.logo img { width: 58%; height: 58%; object-fit: contain; display: block; }
 .cdot.logo img[src$="zome.svg"], .cdot.logo img[src$="groq.svg"], .cdot.logo img[src$="kora.svg"], .cdot.logo img[src$="bachs.svg"], .cdot.logo img[src$="linkedin.svg"] { width: 70%; height: 70%; border-radius: 6px; }
+/* writing mail */
+.mscrim { position: fixed; inset: 0; z-index: 40; background: rgba(10,10,11,.18); display: grid; place-items: center; padding: 16px; animation: fade .15s var(--ease) both; }
+@keyframes fade { from { opacity: 0 } }
+.mcompose { width: min(620px, 100%); background: var(--paper); border-radius: 16px; box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--rule); display: grid; overflow: hidden; animation: menu .18s var(--ease) both; }
+.mcompose header { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--rule-2); font-size: 14px; }
+.mcompose .x { width: 30px; padding: 0; }
+.mfield { display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--rule-2); }
+.mfield span { width: 56px; font-size: 13px; color: var(--ink-3); }
+.mfield input { flex: 1; height: 42px; border: 0; outline: none; font: inherit; font-size: 14px; background: none; color: var(--ink); }
+.mcompose textarea, .mreply textarea { border: 0; outline: none; resize: vertical; font: inherit; font-size: 14px; line-height: 1.6; padding: 14px 18px; color: var(--ink); background: none; min-height: 120px; }
+.mcompose footer, .mreply footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 12px 18px; }
+.mcompose .err, .mreply .err { margin: 0 18px; }
+.mreply { flex: 1; display: grid; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule); }
+.mreply:focus-within { box-shadow: var(--shadow), inset 0 0 0 1.5px var(--focus); }
+.mreply textarea { min-height: 84px; padding: 12px 14px; }
+.mreply footer { padding: 8px 8px 8px 14px; }
+.mact { align-items: flex-start; }
+.mbar .btn.primary { margin-right: 6px; }
+.btn .ic + * { margin: 0; }

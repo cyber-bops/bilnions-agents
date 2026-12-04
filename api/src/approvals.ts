@@ -10,7 +10,7 @@ type Approval = { id: number; run_id: number | null; kind: string; type: string;
 export type Decision = { ok: true; status: string } | { ok: false; error: string }
 
 const HOLD = 'Not sent automatically: approve this one yourself.'
-const STOP_LINE = 'If you would rather not hear from us again, reply "stop" and we will not write again.'
+export const STOP_LINE = 'If you would rather not hear from us again, reply "stop" and we will not write again.'
 
 export async function decide(d: Deps, ws: string, id: number, userId: number | null, approve: boolean): Promise<Decision> {
   // claim it, so two clicks cannot send twice

@@ -8,6 +8,7 @@ import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
 import { EMAIL_RE } from './util'
 import { listModels } from './groq'
+import { compose } from './compose'
 import { verifySvix, handleResendEvent } from './resend-inbound'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
@@ -264,6 +265,12 @@ export function makeApi(w: Wiring) {
         where m.workspace_id = $1 and ($2::text is null or m.direction = $2) order by m.created_at desc limit $3`,
       [ws(c), c.req.query('direction') ?? null, num(c.req.query('limit'), 100, 500)])
     return c.json(rows)
+  })
+  // write and send an email yourself (a new one, or a reply in a conversation)
+  app.post('/messages', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const r = await compose(c.get('d'), ws(c), { to: b.to, subject: b.subject, body: b.body, replyTo: b.reply_to_id ?? null })
+    return r.ok ? c.json({ id: r.id }, 201) : c.json({ error: r.error }, r.status)
   })
   app.get('/briefings', async (c) => {
     const rows = await c.get('d').sql(`select id, type, for_day, body, created_at from briefings where workspace_id = $1 order by for_day desc, type limit 60`, [ws(c)])

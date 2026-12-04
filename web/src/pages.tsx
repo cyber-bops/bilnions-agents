@@ -154,6 +154,35 @@ const when = (iso: string) => {
   return d.toDateString() === today.toDateString() ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 
+// Writing an email yourself: a new one, or a reply in the open conversation.
+function Composer({ to: to0 = '', subject: subject0 = '', replyTo, inline, onSent, onClose }: { to?: string; subject?: string; replyTo?: number; inline?: boolean; onSent: () => void; onClose?: () => void }) {
+  const [to, setTo] = useState(to0)
+  const [subject, setSubject] = useState(subject0)
+  const [body, setBody] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const sendIt = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr(null)
+    try { await api('/messages', { body: { to, subject, body, reply_to_id: replyTo ?? null } }); setBody(''); onSent() }
+    catch (x) { setErr((x as Error).message) }
+    setBusy(false)
+  }
+  return (
+    <form className={inline ? 'mreply' : 'mcompose'} onSubmit={sendIt} onKeyDown={(e) => { if (e.key === 'Escape' && onClose) onClose() }}>
+      {!inline && <header><b>New email</b><button type="button" className="btn ghost x" onClick={onClose} aria-label="Close"><Icon name="x" /></button></header>}
+      {!inline && <label className="mfield"><span>To</span><input type="email" required autoFocus value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@clinic.com" /></label>}
+      {!inline && <label className="mfield"><span>Subject</span><input required value={subject} onChange={(e) => setSubject(e.target.value)} /></label>}
+      <textarea required autoFocus={inline ? false : undefined} value={body} onChange={(e) => setBody(e.target.value)} rows={inline ? 4 : 10}
+        placeholder={inline ? `Reply to ${to0}…` : 'Write your email…'} aria-label="Email" />
+      {err && <p className="err" role="alert">{err}</p>}
+      <footer>
+        <span className="mute small">From Bops at Zome · replies come back here</span>
+        <button className="btn primary" disabled={busy || !body.trim()}>{busy ? 'Sending…' : 'Send'}<Icon name="up" /></button>
+      </footer>
+    </form>
+  )
+}
+
 export function Mail() {
   const q = useApi<Message[]>('/messages?limit=300', 30_000)
   const settings = useApi<{ from_address: string; forward_to: string }>('/settings').data
@@ -170,10 +199,12 @@ export function Mail() {
   const convo = sel ? all.filter((m) => (sel.contact_id ? m.contact_id === sel.contact_id : other(m) === other(sel))).sort((x, y) => x.created_at.localeCompare(y.created_at)) : []
   const nameOf = (m: Message) => m.business ?? other(m)
   const us = settings?.from_address.replace(/\s*<.*/, '') ?? 'Zome'
+  const [composing, setComposing] = useState(false)
 
   return (
     <div className="mailx">
       <div className="mbar">
+        <button className="btn primary" onClick={() => setComposing(true)}><Icon name="plus" />Compose</button>
         <div className="mtabs" role="tablist">
           {(['in', 'out'] as const).map((k) => (
             <button key={k} role="tab" aria-selected={box === k} className={box === k ? 'on' : ''} onClick={() => { setBox(k); setOpen(null) }}>
@@ -184,6 +215,7 @@ export function Mail() {
         <label className="search"><Icon name="search" /><input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search mail" aria-label="Search mail" /></label>
       </div>
 
+      {composing && <div className="mscrim" onClick={(e) => { if (e.target === e.currentTarget) setComposing(false) }}><Composer onClose={() => setComposing(false)} onSent={() => { setComposing(false); setBox('out'); q.reload() }} /></div>}
       {!q.data ? <Loading error={q.error} /> : !list.length ? (
         <Empty icon={box === 'in' ? 'inbox' : 'mail'} title={f ? 'No matches' : box === 'in' ? 'No replies yet' : 'Nothing sent yet'}
           text={f ? 'Try another word.' : box === 'in' ? `When someone answers an outreach email, it lands here and their contact moves to Replied.${settings ? ` A copy also goes to ${settings.forward_to}.` : ''}` : 'Emails you approve are sent and listed here.'} />
@@ -219,12 +251,10 @@ export function Mail() {
                     <pre className="body">{m.body}</pre>
                   </section>
                 ))}
-                {sel.direction === 'in' && (
-                  <div className="mact">
-                    <a className="btn" href={`mailto:${sel.from_addr}?subject=${encodeURIComponent(sel.subject.startsWith('Re:') ? sel.subject : `Re: ${sel.subject}`)}`}><Icon name="mail" />Reply</a>
-                    {sel.contact_id && <a className="btn ghost" href="#/contacts">Open contact</a>}
-                  </div>
-                )}
+                <div className="mact">
+                  <Composer key={sel.id} inline to={other(sel)} subject={sel.subject.startsWith('Re:') ? sel.subject : `Re: ${sel.subject}`} replyTo={sel.id} onSent={() => q.reload()} />
+                  {sel.contact_id && <a className="btn ghost" href="#/contacts">Open contact</a>}
+                </div>
               </>
             )}
           </article>

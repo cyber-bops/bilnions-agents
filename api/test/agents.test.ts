@@ -691,3 +691,43 @@ describe('the Zome connector', () => {
     expect(refused.calls.filter((x) => x.url.includes('groq'))[1].body.messages.at(-1).content).toContain('Zome refused the key')
   })
 })
+
+describe('mail you write yourself', () => {
+  it('sends a new email with the reply address and the stop line, and marks the contact', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    const ct = await addContact('Compose Clinic', 'desk@compose.example')
+    const r = await c.req('POST', '/api/messages', { to: 'Desk@Compose.example', subject: 'Hello', body: 'A short note.' })
+    expect(r.status).toBe(201)
+    const mail = net.sent().at(-1)
+    expect(mail.to).toEqual(['desk@compose.example'])
+    expect(mail.reply_to).toBe(`replies+${r.body.id}@reply.usezome.com`)
+    expect(mail.text).toContain('reply "stop"')
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Contacted')
+  })
+
+  it('replies in the conversation without the stop line to someone who wrote to us', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    const [m] = await sql<any>(`insert into messages (workspace_id, mailbox, direction, from_addr, to_addr, subject, body) values ('zome', 'outreach', 'in', 'ade@reply.example', 'replies+1@reply.usezome.com', 'Question', 'How much?') returning id`)
+    const r = await c.req('POST', '/api/messages', { to: 'ade@reply.example', subject: 'Re: Question', body: 'It is free to start.', reply_to_id: m.id })
+    expect(r.status).toBe(201)
+    expect(net.sent().at(-1).text).toBe('It is free to start.')
+    expect((await sql<any>('select reply_to_id, mailbox from messages where id = $1', [r.body.id]))[0]).toEqual({ reply_to_id: m.id, mailbox: 'manual' })
+  })
+
+  it('refuses a bad address, an empty email, and anyone on the do-not-contact list', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    await sql(`insert into do_not_contact (workspace_id, email, reason) values ('zome', 'no@x.example', 't')`)
+    expect((await c.req('POST', '/api/messages', { to: 'not-an-email', subject: 's', body: 'b' })).status).toBe(400)
+    expect((await c.req('POST', '/api/messages', { to: 'a@b.example', subject: 's', body: '' })).status).toBe(400)
+    expect((await c.req('POST', '/api/messages', { to: 'no@x.example', subject: 's', body: 'b' })).status).toBe(409)
+    expect(net.sent().filter((m) => m.subject === 's')).toHaveLength(0)
+  })
+
+  it('keeps no record when sending fails', async () => {
+    const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
+    d.fetch = fakeNet({ resendFails: true }).fetch
+    const r = await c.req('POST', '/api/messages', { to: 'a@b.example', subject: 's', body: 'b' })
+    expect(r.status).toBe(502)
+    expect(await sql(`select * from messages where mailbox = 'manual'`)).toHaveLength(0)
+  })
+})
