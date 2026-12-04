@@ -737,7 +737,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:Social posts', 'dome:Cold email', 'dome:Prospecting'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'dome:Cold email', 'dome:Prospecting', 'all:Natural writing'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
@@ -745,5 +745,7 @@ describe('marketing skills', () => {
     const sys = net.calls.find((x) => x.url.includes('groq'))!.body.messages[0].content
     expect(sys).toContain('Skill "Social posts"')
     expect(sys).not.toContain('Skill "Cold email"')
+    expect(sys).toContain('Skill "Natural writing"') // every agent
+    expect(sys).toContain('Skill "LinkedIn posts"')
   })
 })
