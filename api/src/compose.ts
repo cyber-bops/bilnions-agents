@@ -1,5 +1,6 @@
 import type { Deps } from './env'
-import { send } from './mailer'
+import { send, appUrl } from './mailer'
+import { brandedHtml } from './brand'
 import { STOP_LINE } from './approvals'
 import { EMAIL_RE } from './util'
 
@@ -39,7 +40,7 @@ export async function compose(d: Deps, ws: string, m: Draft): Promise<Sent> {
     [ws, contactId, replyOf?.id ?? null, d.env.FROM_ADDRESS, to, subject, body, d.now()])
   const replyAddr = `replies+${row.id}@${d.env.REPLY_DOMAIN}`
   try {
-    const providerId = await send(d, { from: d.env.FROM_ADDRESS, to, subject, text: body, replyTo: replyAddr, headers: { 'List-Unsubscribe': `<mailto:${replyAddr}?subject=stop>` } })
+    const providerId = await send(d, { from: d.env.FROM_ADDRESS, to, subject, text: body, html: brandedHtml({ subject, body: text, footer: heard ? undefined : STOP_LINE, appUrl: appUrl(d.env) }), replyTo: replyAddr, headers: { 'List-Unsubscribe': `<mailto:${replyAddr}?subject=stop>` } })
     await d.sql(`update messages set provider_id = $2 where id = $1`, [row.id, providerId])
   } catch (e) {
     await d.sql(`delete from messages where id = $1`, [row.id])

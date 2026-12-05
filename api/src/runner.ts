@@ -1,6 +1,7 @@
 import type { Deps } from './env'
 import { chat, think, listModels, bestOf, Busy, TooBig, Down, type Msg } from './groq'
 import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
+import { editedExamples } from './learn'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
 
@@ -43,6 +44,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     a.instructions ? `The person's standing instructions: ${a.instructions}` : '',
     ...skills.map((s) => `Skill "${s.name}": ${s.instructions}`),
     mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text}`).join('\n')}` : '',
+    await editedExamples(d, ws, a.kind),
     goals.length ? `Goals you are working towards (keep them in mind and say how your work moves them):\n${goals.map((g) => `- ${g.kind ? '' : 'Company: '}${goalLine(g)}`).join('\n')}` : '',
   ].filter(Boolean).join('\n\n')
 }

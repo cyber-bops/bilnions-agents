@@ -4,6 +4,7 @@ import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
 import { startRun, advance, stopRun, resumeRun, FOLLOW_ON, withFiles, FILE_MAX, MAX_TURNS } from './runner'
 import { streamSSE } from 'hono/streaming'
+import { learnFromEdit } from './learn'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
@@ -256,16 +257,22 @@ export function makeApi(w: Wiring) {
     // an edited draft can be approved as edited
     const b = await c.req.json().catch(() => ({}))
     const id = Number(c.req.param('id'))
+    let edited = false
     if (c.req.param('action') === 'approve' && (b.subject || b.body || b.text)) {
       const [a] = await d.sql<{ payload: any; type: string }>(`select payload, type from approvals where workspace_id = $1 and id = $2 and status = 'pending'`, [ws(c), id])
       if (a) {
         const p = { ...a.payload }
+        // keep the draft as written, so the agent can learn from what was changed
+        if (!p.original) p.original = a.type === 'email' ? { subject: a.payload.subject, body: a.payload.body } : { text: a.payload.text }
         if (a.type === 'email') { if (b.subject) p.subject = String(b.subject).slice(0, 200); if (b.body) p.body = String(b.body).slice(0, 5000) }
         else if (b.text) p.text = String(b.text).slice(0, 3000)
         await d.sql(`update approvals set payload = $2 where id = $1`, [id, JSON.stringify(p)])
+        edited = true
       }
     }
     const r = await decide(d, ws(c), id, c.get('user').id, c.req.param('action') === 'approve')
+    // approved with changes: learn from them after answering
+    if (r.ok && edited) await w.later(c, learnFromEdit(d, ws(c), id).catch(() => []))
     return r.ok ? c.json(r) : c.json({ error: r.error }, 409)
   })
 

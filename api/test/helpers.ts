@@ -27,7 +27,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; learn?: unknown; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -52,6 +52,7 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     // the planning and review calls answer from opts, apart from the agent's script
     const sys0 = String(body?.messages?.[0]?.content ?? '')
     if (url.includes('api.groq.com') && sys0.startsWith('[[plan]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.plan ?? { steps: [] }) } }], usage: { prompt_tokens: 50, completion_tokens: 10 } })
+    if (url.includes('api.groq.com') && sys0.startsWith('[[learn]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.learn ?? { lessons: [] }) } }], usage: { prompt_tokens: 60, completion_tokens: 10 } })
     if (url.includes('api.groq.com') && sys0.startsWith('[[review]]')) return json({ choices: [{ message: { role: 'assistant', content: JSON.stringify(opts.review ?? { verdict: 'pass', notes: [] }) } }], usage: { prompt_tokens: 80, completion_tokens: 10 } })
     if (url.includes('api.groq.com')) {
       const t = model.shift()
@@ -128,4 +129,4 @@ export async function signIn(d: Deps, net: ReturnType<typeof fakeNet>) {
 
 // the agent's own working calls, without planning and review
 export const chats = (net: { calls: { url: string; body: any }[] }) =>
-  net.calls.filter((x) => x.url.endsWith('/chat/completions') && !String(x.body?.messages?.[0]?.content ?? '').startsWith('[[plan]]') && !String(x.body?.messages?.[0]?.content ?? '').startsWith('[[review]]'))
+  net.calls.filter((x) => x.url.endsWith('/chat/completions') && !String(x.body?.messages?.[0]?.content ?? '').startsWith('[['))

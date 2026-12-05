@@ -942,6 +942,59 @@ describe('web search and attached files', () => {
   })
 })
 
+describe('learning from edits, and branded emails', () => {
+  const setup = async (learn: unknown) => {
+    const net = fakeNet({ learn, model: [{ calls: [{ name: 'draft_team_email', args: { subject: 'Kora is short', body: 'Hello team,\n\nI hope this email finds you well. Kora is ₦300 short today and I recommend that we move ₦300 from Bachs.\n\nBest regards,\nLedger' } }] }, { content: 'Drafted.' }] })
+    const d = makeDeps(net), c = await signIn(d, net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'block', 'Email the team', 'ask'))
+    const [ap] = await sql<any>(`select id from approvals where kind = 'block'`)
+    return { net, d, c, ap }
+  }
+
+  it('keeps writing lessons from an edited draft, and shows the edit as an example next time', async () => {
+    const { net, d, c, ap } = await setup({ lessons: ['Skip pleasantries like I hope this email finds you well', 'Keep it to two short lines'] })
+    const edited = 'Kora is ₦300 short. Move ₦300 from Bachs today.\n\nLedger'
+    expect((await c.req('POST', `/api/approvals/${ap.id}/approve`, { body: edited })).status).toBe(200)
+    const mem = (await sql<any>(`select text from memories where kind = 'block' order by id`)).map((m) => m.text)
+    expect(mem).toEqual(['Writing: Skip pleasantries like I hope this email finds you well', 'Writing: Keep it to two short lines'])
+    const learnCall = net.calls.find((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[learn]]'))!
+    expect(learnCall.body.messages[1].content).toContain('I hope this email finds you well')
+    expect(learnCall.body.messages[1].content).toContain('Move ₦300 from Bachs today.')
+    // the next run sees the lesson and the edited email
+    net.more({ content: 'ok' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'block', 'Anything else?', 'ask'))
+    const sys = chats(net).at(-1)!.body.messages[0].content
+    expect(sys).toContain('Writing: Keep it to two short lines')
+    expect(sys).toContain('Move ₦300 from Bachs today.')
+  })
+
+  it('learns nothing from a draft approved as it was', async () => {
+    const { net, c, ap } = await setup({ lessons: ['Should not be kept'] })
+    await c.req('POST', `/api/approvals/${ap.id}/approve`, {})
+    expect(await sql(`select 1 from memories`)).toHaveLength(0)
+    expect(net.calls.some((x: any) => String(x.body?.messages?.[0]?.content ?? '').startsWith('[[learn]]'))).toBe(false)
+  })
+
+  it('sends emails in the Zome style, with a plain-text copy', async () => {
+    const { net, c, ap } = await setup({ lessons: [] })
+    await c.req('POST', `/api/approvals/${ap.id}/approve`, {})
+    const mail = net.sent().at(-1)
+    expect(mail.text).toContain('Kora is ₦300 short today')
+    expect(mail.html).toContain('https://agents.usezome.com/mail/zome-mark.png')
+    expect(mail.html).toContain('#4E3533')
+    expect(mail.html).toContain('Kora is ₦300 short today')
+    expect(mail.html).toMatch(/font-weight:600;color:#4E3533;">Ledger</) // the sign-off as a signature
+    expect(mail.html).not.toContain('<script')
+  })
+
+  it('escapes what an agent writes, so a draft cannot add HTML', async () => {
+    const { brandedHtml } = await import('../src/brand')
+    const html = brandedHtml({ subject: 'x', body: 'Hi <b>there</b> <img src=x onerror=alert(1)>', appUrl: 'https://a.example' })
+    expect(html).not.toContain('<img src=x')
+    expect(html).toContain('&lt;b&gt;there&lt;/b&gt;')
+  })
+})
+
 describe('emails to the team, and follow-ons', () => {
   it('Ledger drafts an email to the team, sent on approval without the stop line', async () => {
     const net = fakeNet({ model: [{ calls: [{ name: 'draft_team_email', args: { subject: 'Cover the ₦300 Kora shortfall from Bachs', body: 'Kora is ₦300 short. Move ₦300 from Bachs today.\n\nLedger' } }] }, { content: 'Drafted it for your approval.' }] })

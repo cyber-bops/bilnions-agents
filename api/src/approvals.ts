@@ -1,5 +1,6 @@
 import type { Deps } from './env'
-import { send } from './mailer'
+import { send, appUrl } from './mailer'
+import { brandedHtml } from './brand'
 
 // What happens when the person decides on a draft. An approved email is
 // recorded first and then sent, with a reply address that brings the answer
@@ -44,7 +45,7 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promi
     const team = [d.env.FORWARD_TO, ...d.env.ALLOWED_EMAILS.split(',')].map((x) => (x ?? '').trim().toLowerCase()).filter(Boolean)
     if (!team.includes(to)) return { ok: false, error: `${to} is not the team's address, so this was not sent.` }
     try {
-      await send(d, { from: d.env.FROM_ADDRESS, to, subject: p.subject, text: p.body.trim() })
+      await send(d, { from: d.env.FROM_ADDRESS, to, subject: p.subject, text: p.body.trim(), html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env) }) })
       return { ok: true }
     } catch (e) { return { ok: false, error: (e as Error).message } }
   }
@@ -66,6 +67,7 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promi
   try {
     const providerId = await send(d, {
       from: d.env.FROM_ADDRESS, to, subject: p.subject, text: body, replyTo,
+      html: brandedHtml({ subject: p.subject, body: p.body, footer: STOP_LINE, appUrl: appUrl(d.env) }),
       headers: { 'List-Unsubscribe': `<mailto:${replyTo}?subject=stop>` },
     })
     await d.sql(`update messages set provider_id = $2 where id = $1`, [m.id, providerId])
