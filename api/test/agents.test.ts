@@ -1094,6 +1094,61 @@ describe('a request too large for the model', () => {
   })
 })
 
+describe('switching models before a limit, or away from a failing one', () => {
+  // wraps the fake network: replies from `model` carry Groq's rate-limit headers
+  const withHeaders = (d: any, model: string, hdrs: Record<string, string>) => {
+    const orig = d.fetch
+    d.fetch = (async (u: any, i: any) => {
+      const r: Response = await orig(u, i)
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (!String(u).endsWith('/chat/completions') || b?.model !== model) return r
+      const h = new Headers(r.headers); for (const [k, v] of Object.entries(hdrs)) h.set(k, v)
+      return new Response(await r.text(), { status: r.status, headers: h })
+    }) as typeof fetch
+  }
+  const modelsUsed = (net: any) => chats(net).map((c: any) => c.body.model)
+
+  it('moves to another model before the chosen one runs out of tokens for the minute', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'note', args: { text: 'x' } }] }, { content: 'Done.' }] })
+    const d = makeDeps(net)
+    withHeaders(d, 'openai/gpt-oss-120b', { 'x-ratelimit-remaining-tokens': '300', 'x-ratelimit-reset-tokens': '45s', 'x-ratelimit-remaining-requests': '900' })
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    // the plan call already told us it was nearly out, so both turns went elsewhere, with no 429
+    expect(modelsUsed(net)).toEqual(['llama-3.1-8b-instant', 'llama-3.1-8b-instant'])
+    const steps = (await sql<any>('select text from steps where run_id = $1', [id])).map((x) => x.text)
+    expect(steps).toContain('Llama 3.1 8B took over for a moment: GPT-OSS 120B was close to its limit for this minute')
+  })
+
+  it('rests a model that has used its requests for the day', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'note', args: { text: 'x' } }] }, { content: 'Done.' }] })
+    const d = makeDeps(net)
+    withHeaders(d, 'openai/gpt-oss-120b', { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '3h10m' })
+    expect(await execute(d, 'zome', await startRun(d, 'zome', 'block', 'hi', 'ask'))).toBe('done')
+    expect(modelsUsed(net)[1]).toBe('llama-3.1-8b-instant')
+  })
+
+  it('sets aside a model that keeps failing, and the run carries on', async () => {
+    const net = fakeNet({ model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const orig = d.fetch
+    let errors = 0
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (String(u).endsWith('/chat/completions') && b?.model === 'openai/gpt-oss-120b') { errors++; return new Response('{"error":{"message":"internal"}}', { status: 503 }) }
+      return orig(u, i)
+    }) as typeof fetch
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    const before = errors
+    // the next run skips it straight away
+    net.more({ content: 'Again.' })
+    expect(await execute(d, 'zome', await startRun(d, 'zome', 'block', 'again', 'ask'))).toBe('done')
+    expect(errors).toBe(before)
+    expect(modelsUsed(net).at(-1)).toBe('llama-3.1-8b-instant')
+  }, 20_000)
+})
+
 describe('a busy Groq', () => {
   it('lets another model answer while the agent\'s model is busy', async () => {
     const net = fakeNet({ model: [{ content: 'Done.' }] })

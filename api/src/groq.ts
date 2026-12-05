@@ -8,7 +8,7 @@ export type Msg =
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } }
 export type ToolSpec = { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }
 
-export type Reply = { message: { content: string | null; tool_calls?: ToolCall[] }; usage: { prompt_tokens: number; completion_tokens: number }; model: string; switchedFrom?: string }
+export type Reply = { message: { content: string | null; tool_calls?: ToolCall[] }; usage: { prompt_tokens: number; completion_tokens: number }; model: string; switchedFrom?: string; stoodIn?: { from: string; why: string } }
 
 // Best first. Groq retires models, so the list on the account decides: these
 // are only the order of preference among what is there.
@@ -47,24 +47,82 @@ export function waitFor(r: Response, message = ''): number {
   return m ? Math.ceil(Number(m[1] ?? 0) * 60 + Number(m[2])) : 10
 }
 
+// A model that keeps failing or stops answering (5xx, a timeout): set aside for a while.
+export class Down extends Error {}
+
+// --- each model's health, from what Groq tells us -------------------------
+// Every reply carries the model's remaining tokens this minute and requests
+// today, and when each resets (x-ratelimit-* headers). Kept in this worker's
+// memory: enough to switch before a limit is hit, and to skip a model that is
+// failing, without a database round trip on every turn.
+type Health = { tokens?: number; tokensBack?: number; dayOutUntil?: number; downUntil?: number; fails: number }
+const health = new Map<string, Health>()
+let modelsCache: { at: number; list: string[] } | null = null
+const h = (m: string) => { let x = health.get(m); if (!x) { x = { fails: 0 }; health.set(m, x) } return x }
+export function resetHealth() { health.clear(); modelsCache = null }
+
+// "7.66s", "2m59.56s", "1h2m3s" -> seconds
+function seconds(v: string | null): number {
+  if (!v) return 0
+  const m = /(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:([\d.]+)ms)?/.exec(v)
+  return m ? Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0) + Number(m[4] ?? 0) / 1000 : 0
+}
+function noteLimits(model: string, r: Response) {
+  const now = Date.now(), x = h(model)
+  const tok = r.headers.get('x-ratelimit-remaining-tokens'), req = r.headers.get('x-ratelimit-remaining-requests')
+  if (tok !== null) { x.tokens = Number(tok); x.tokensBack = now + seconds(r.headers.get('x-ratelimit-reset-tokens')) * 1000 }
+  // requests are counted per day: with almost none left, rest it until they come back
+  if (req !== null && Number(req) <= 1) x.dayOutUntil = now + Math.max(60, seconds(r.headers.get('x-ratelimit-reset-requests'))) * 1000
+}
+function failed(model: string) { const x = h(model); x.fails++; if (x.fails >= 2) { x.downUntil = Date.now() + 120_000; x.fails = 0 } }
+// can this model take a request of about `need` tokens right now?
+function why(model: string, need: number): string | null {
+  const x = health.get(model), now = Date.now()
+  if (!x) return null
+  if (x.downUntil && x.downUntil > now) return 'was not answering properly'
+  if (x.dayOutUntil && x.dayOutUntil > now) return 'has used its requests for today'
+  if (x.tokens !== undefined && x.tokensBack && x.tokensBack > now && x.tokens < need) return 'was close to its limit for this minute'
+  return null
+}
+async function onAccount(d: Deps): Promise<string[]> {
+  if (modelsCache && Date.now() - modelsCache.at < 5 * 60_000) return modelsCache.list
+  const list = await listModels(d).catch(() => [])
+  if (list.length) modelsCache = { at: Date.now(), list }
+  return list
+}
+
 // Short waits happen here; anything longer becomes a pause the run resumes from.
 type Body = { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
 
 async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string) => void) {
+  const model = String(body.model)
   for (let attempt = 0; ; attempt++) {
-    const r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify(onText ? { ...body, stream: true, stream_options: { include_usage: true } } : body),
-    })
+    let r: Response
+    try {
+      r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST', signal: AbortSignal.timeout(90_000),
+        headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify(onText ? { ...body, stream: true, stream_options: { include_usage: true } } : body),
+      })
+    } catch (e) {
+      // no answer at all (a timeout, a dropped connection)
+      if (attempt < 1) continue
+      failed(model)
+      throw new Down(`${model} did not answer: ${(e as Error).message}`)
+    }
+    noteLimits(model, r)
     const streamed = onText && r.ok && (r.headers.get('content-type') ?? '').includes('event-stream')
     const json = (streamed ? await readStream(r, onText!) : await r.json().catch(() => ({}))) as Body
     if (r.status === 413 || json.error?.code === 'request_too_large') throw new TooBig(json.error?.message ?? 'The request is too large for this model')
     if (r.status === 429 || r.status >= 500) {
       const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
       if (attempt < 2 && wait <= 3) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
-      if (r.status === 429) throw new Busy(Math.min(wait + 1, 120), json.error?.message ?? 'Groq is busy')
+      if (r.status >= 500) { failed(model); throw new Down(`${model} is having trouble (${r.status})`) }
+      // a daily limit: rest this model until it comes back; the next one answers
+      if (wait > 120 || /per day|\(RPD\)|\(TPD\)/i.test(json.error?.message ?? '')) h(model).dayOutUntil = Date.now() + wait * 1000
+      throw new Busy(Math.min(wait + 1, 120), json.error?.message ?? 'Groq is busy')
     }
+    if (r.ok) h(model).fails = 0
     return { r, body: json }
   }
 }
@@ -107,25 +165,34 @@ async function readStream(r: Response, onText: (t: string) => void): Promise<Bod
   return { choices: [{ message: { content: content || null, tool_calls: tool_calls.length ? tool_calls : undefined } }], usage }
 }
 
-// Each Groq model has its own per-minute limit. When the chosen one is busy, the
-// next free model on the account answers this one call; the agent keeps its model.
-async function standIn<T>(d: Deps, model: string, call: (m: string) => Promise<T>): Promise<{ res: T; used: string }> {
-  try { return { res: await call(model), used: model } } catch (e) {
-    if (!(e instanceof Busy) && !(e instanceof TooBig)) throw e
-    let wait = e instanceof Busy ? e.waitSec : Infinity
-    const others = PREFERRED.filter((m) => m !== model)
-    const onAccount = await listModels(d)
-    for (const m of others.filter((x) => onAccount.includes(x))) {
-      try { return { res: await call(m), used: m } } catch (x) {
-        if (x instanceof Busy) wait = Math.min(wait, x.waitSec)
-        else if (!(x instanceof TooBig)) throw x
-      }
+// Each Groq model has its own limits. The chosen model answers unless it is
+// near its limit, used up for today or failing; then the next ready model on
+// the account answers this one call, and the agent keeps its own model.
+type StoodIn = { from: string; why: string }
+async function standIn<T>(d: Deps, model: string, need: number, call: (m: string) => Promise<T>): Promise<{ res: T; used: string; stoodIn?: StoodIn }> {
+  const list = await onAccount(d)
+  const order = [model, ...PREFERRED.filter((m) => m !== model && list.includes(m))]
+  const ready = order.filter((m) => !why(m, need))
+  let wait = Infinity, last: Error | null = null, reason = why(model, need)
+  for (const m of ready.length ? ready : [model]) {
+    try {
+      const res = await call(m)
+      return { res, used: m, stoodIn: m === model ? undefined : { from: model, why: reason ?? 'was busy' } }
+    } catch (e) {
+      if (e instanceof Busy) { wait = Math.min(wait, e.waitSec); if (m === model) reason = 'was busy' }
+      else if (e instanceof TooBig) { if (m === model) reason = 'could not take a request this long' }
+      else if (e instanceof Down) { if (m === model) reason = 'was not answering properly' }
+      else throw e
+      last = e as Error
     }
-    // some model was only busy: wait for it; every one refused the size: say so
-    if (wait !== Infinity) throw new Busy(wait, e.message)
-    throw new TooBig(e.message)
   }
+  // some model was only busy: wait for it; otherwise say what went wrong
+  if (wait !== Infinity) throw new Busy(wait, last?.message ?? 'Groq is busy')
+  throw last ?? new Busy(30, 'No model is ready')
 }
+
+// about how many tokens a request will use: its text, plus room for the reply
+const tokensFor = (body: unknown, reply: number) => Math.ceil(JSON.stringify(body).length / 3.5) + reply
 
 async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void) {
   return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 }, onText)
@@ -134,7 +201,8 @@ async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], 
 // `onText` receives the reply's words as Groq writes them.
 export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void): Promise<Reply> {
   if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
-  let { res: { r, body }, used } = await standIn(d, model, (m) => once(d, m, messages, tools, onText))
+  const need = tokensFor({ messages, tools }, 1500)
+  let { res: { r, body }, used, stoodIn } = await standIn(d, model, need, (m) => once(d, m, messages, tools, onText))
   let switchedFrom: string | undefined
   // the model was retired or is not on this account: use the best one that is
   const gone = r.status === 404 || body.error?.code === 'model_not_found' || body.error?.code === 'model_decommissioned' || /decommissioned|does not exist/i.test(body.error?.message ?? '')
@@ -150,8 +218,16 @@ export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolS
     const fix: Msg = { role: 'user', content: `Your last tool call was rejected: ${body.error?.message ?? 'it did not match the tool'}. Call the tool again with valid arguments. Leave out any optional argument you do not need instead of sending null.` }
     ;({ r, body } = await once(d, used, [...messages, fix], tools, onText))
   }
+  // still writing broken tool calls after two corrections: let another model try
+  if (r.status === 400 && isBadToolCall(body.error)) {
+    const other = PREFERRED.find((m) => m !== used && (modelsCache?.list ?? []).includes(m) && !why(m, need))
+    if (other) {
+      const next = await once(d, other, messages, tools, onText).catch(() => null)
+      if (next?.r.ok && next.body.choices?.[0]) { stoodIn = { from: model, why: 'kept writing tool calls that did not work' }; used = other; ({ r, body } = next) }
+    }
+  }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
-  return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom }
+  return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom, stoodIn: switchedFrom ? undefined : stoodIn }
 }
 
 const isBadToolCall = (e?: { message?: string; code?: string }) => e?.code === 'tool_use_failed' || /tool call validation failed|failed to call a function/i.test(e?.message ?? '')
@@ -162,8 +238,8 @@ export async function think<T>(d: Deps, model: string, system: string, user: str
   let models = [model]
   // a plan or a review is a nice-to-have: when every model is busy, go without
   let first
-  try { first = await standIn(d, model, (m) => post(d, { model: m, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })) }
-  catch (e) { if (e instanceof Busy || e instanceof TooBig) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }; throw e }
+  try { first = await standIn(d, model, tokensFor({ system, user }, maxTokens), (m) => post(d, { model: m, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })) }
+  catch (e) { if (e instanceof Busy || e instanceof TooBig || e instanceof Down) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }; throw e }
   const { r, body } = first.res
   let res = { r, body }
   if (!r.ok && r.status === 404) {

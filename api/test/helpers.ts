@@ -1,3 +1,4 @@
+import { resetHealth } from '../src/groq'
 import { readFileSync, readdirSync } from 'node:fs'
 import pg from 'pg'
 import type { Deps, Env, Sql } from '../src/env'
@@ -92,6 +93,7 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
 }
 
 export function makeDeps(net = fakeNet(), now = () => new Date('2026-12-07T09:00:00Z'), env: Partial<Env> = {}): Deps {
+  resetHealth() // each test starts with every model healthy
   return { env: { ...ENV, ...env }, sql, fetch: net.fetch, now }
 }
 

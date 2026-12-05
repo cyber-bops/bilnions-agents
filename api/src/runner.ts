@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { chat, think, listModels, bestOf, Busy, TooBig, type Msg } from './groq'
+import { chat, think, listModels, bestOf, Busy, TooBig, Down, type Msg } from './groq'
 import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
@@ -106,6 +106,12 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
 // Groq's free plan takes about 7,000 tokens a request: older tool results are
 // cut short. `hard` is for when a request was still too big: everything but the
 // system prompt and the newest message is cut much shorter.
+// "openai/gpt-oss-120b" -> "GPT-OSS 120B", "qwen/qwen3.8-27b" -> "Qwen 3.8 27B"
+export function modelName(id: string): string {
+  const n = id.split('/').pop() ?? id
+  return n.replace(/-/g, ' ').replace(/^gpt oss /i, 'GPT-OSS ').replace(/^qwen(\d)/i, 'Qwen $1').replace(/^llama /i, 'Llama ').replace(/\b(\d+)b\b/gi, '$1B').replace(/\b(instant|versatile|instruct)\b/gi, '').replace(/\s+/g, ' ').trim()
+}
+
 export function compact(msgs: Msg[], hard = false): Msg[] {
   const toolIdx = msgs.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0)
   const keep = new Set(toolIdx.slice(hard ? -1 : -2))
@@ -233,6 +239,12 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       await d.sql(`update runs set model = $2 where id = $1`, [runId, rep.model])
       await step('info', `${rep.switchedFrom} is no longer available on Groq, so ${a.name} now uses ${rep.model}`)
     }
+    // another model answered this turn: say so once, in plain words
+    if (rep.stoodIn) {
+      const text = `${modelName(rep.model)} took over for a moment: ${modelName(rep.stoodIn.from)} ${rep.stoodIn.why}`
+      const [seen] = await d.sql(`select 1 from steps where run_id = $1 and text = $2`, [runId, text])
+      if (!seen) await step('info', text)
+    }
     const calls = rep.message.tool_calls ?? []
     msgs.push({ role: 'assistant', content: rep.message.content ?? null, tool_calls: calls.length ? calls : undefined })
 
@@ -265,11 +277,13 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null])
     return 'running'
   } catch (e) {
-    if (e instanceof Busy) {
-      // a pause: keep what was done, try again after the wait (browser or cron)
-      await d.sql(`update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, touched_at = $5 where id = $1`, [runId, new Date(d.now().getTime() + e.waitSec * 1000), tin, tout, d.now()])
+    if (e instanceof Busy || e instanceof Down) {
+      // a pause: keep what was done, try again after the wait (browser or cron).
+      // Down: every ready model is failing right now, so give them a minute.
+      const wait = e instanceof Busy ? e.waitSec : 60
+      await d.sql(`update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, touched_at = $5 where id = $1`, [runId, new Date(d.now().getTime() + wait * 1000), tin, tout, d.now()])
       const [last] = await d.sql<{ text: string }>(`select text from steps where run_id = $1 order by id desc limit 1`, [runId])
-      if (!last?.text.startsWith('Groq is busy')) await step('clock', `Groq is busy, carrying on in ${e.waitSec}s`)
+      if (!last?.text.startsWith('Groq is busy') && !last?.text.startsWith('The models are')) await step('clock', e instanceof Busy ? `Groq is busy, carrying on in ${wait}s` : `The models are not answering properly, carrying on in ${wait}s`)
       return 'running'
     }
     await step('x', (e as Error).message, 'failed')
