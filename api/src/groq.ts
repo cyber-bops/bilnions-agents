@@ -113,6 +113,8 @@ async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string)
     noteLimits(model, r)
     const streamed = onText && r.ok && (r.headers.get('content-type') ?? '').includes('event-stream')
     const json = (streamed ? await readStream(r, onText!) : await r.json().catch(() => ({}))) as Body
+    // while streaming, Groq reports a failed request inside a 200: treat it as the 400 it is
+    if (streamed && json.error && !json.choices) r = new Response(null, { status: json.error.code === 'request_too_large' ? 413 : 400, headers: r.headers })
     if (r.status === 413 || json.error?.code === 'request_too_large') throw new TooBig(json.error?.message ?? 'The request is too large for this model')
     if (r.status === 429 || r.status >= 500) {
       const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
@@ -185,6 +187,12 @@ async function standIn<T>(d: Deps, model: string, need: number, call: (m: string
       else throw e
       last = e as Error
     }
+  }
+  // a model skipped for its minute limit will be back soon: wait for it rather than fail
+  const now = Date.now()
+  for (const m of order) {
+    const x = health.get(m)
+    if (x?.tokensBack && x.tokensBack > now && !(x.downUntil && x.downUntil > now) && !(x.dayOutUntil && x.dayOutUntil > now)) wait = Math.min(wait, Math.ceil((x.tokensBack - now) / 1000) + 1)
   }
   // some model was only busy: wait for it; otherwise say what went wrong
   if (wait !== Infinity) throw new Busy(wait, last?.message ?? 'Groq is busy')

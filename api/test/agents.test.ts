@@ -1179,6 +1179,48 @@ describe('clearing a failed run from the badge', () => {
   })
 })
 
+describe('the two failures from 5 Dec', () => {
+  it('retries a misspelled tool reported inside a streamed reply', async () => {
+    const net = fakeNet({ model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const orig = d.fetch
+    let first = true
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (first && String(u).endsWith('/chat/completions') && b?.stream) {
+        first = false
+        const ev = { error: { message: "tool call validation failed: attempted to call tool 'update_pla' which was not in request.tools", code: 'tool_use_failed' } }
+        return new Response(`data: ${JSON.stringify(ev)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      return orig(u, i)
+    }) as typeof fetch
+    const net2 = net
+    const c = await signIn(d, net2)
+    const r = await c.req('POST', '/api/agents/block/runs', { ask: 'hi' })
+    const t = (await c.req('POST', `/api/runs/${r.body.id}/advance?stream=1`)).text
+    expect(t).toContain('"status":"done"')
+    expect(chats(net).at(-1)!.body.messages.at(-1).content).toContain('Your last tool call was rejected')
+  })
+
+  it('waits for the main model instead of failing when the stand-in cannot take the size', async () => {
+    const net = fakeNet({ model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const orig = d.fetch
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      const r: Response = await orig(u, i)
+      if (!String(u).endsWith('/chat/completions')) return r
+      if (b?.model === 'openai/gpt-oss-120b') { const h = new Headers(r.headers); h.set('x-ratelimit-remaining-tokens', '200'); h.set('x-ratelimit-reset-tokens', '20s'); return new Response(await r.text(), { status: r.status, headers: h }) }
+      return new Response(JSON.stringify({ error: { message: 'Request too large for model on input tokens per minute (ITPM): Limit 7000, Requested 7053', code: 'request_too_large' } }), { status: 413 })
+    }) as typeof fetch
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await advance(d, 'zome', id)).toBe('running') // paused, not failed
+    const [run] = await sql<any>('select status, lock_until from runs where id = $1', [id])
+    expect(run.status).toBe('running')
+    expect(new Date(run.lock_until).getTime()).toBeGreaterThan(Date.now())
+  })
+})
+
 describe('speed', () => {
   it('runs lookups asked for together at the same time, and keeps their order', async () => {
     const net = fakeNet({ model: [

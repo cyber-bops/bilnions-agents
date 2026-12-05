@@ -122,6 +122,8 @@ export function compact(msgs: Msg[], hard = false): Msg[] {
   const keep = new Set(toolIdx.slice(hard ? -1 : -2))
   const cut = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}\n[shortened; you already read this]` : text)
   return msgs.map((m, i) => {
+    // the instructions: each skill cut to its opening lines
+    if (hard && i === 0 && m.role === 'system') return { ...m, content: m.content.split('\n\n').map((part) => (part.startsWith('Skill "') ? cut(part, 450) : part)).join('\n\n') }
     if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 2000 : 5000) : (hard ? 250 : 600)) }
     if (hard && i > 0 && i < msgs.length - 1 && (m.role === 'user' || m.role === 'assistant' || m.role === 'system') && typeof m.content === 'string') return { ...m, content: cut(m.content, 700) } as Msg
     return m
