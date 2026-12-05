@@ -1,6 +1,6 @@
 import type { Deps } from './env'
 import { send, appUrl } from './mailer'
-import { brandedHtml } from './brand'
+import { brandedHtml, footerLinks, footerText } from './brand'
 
 // What happens when the person decides on a draft. An approved email is
 // recorded first and then sent, with a reply address that brings the answer
@@ -11,7 +11,8 @@ type Approval = { id: number; run_id: number | null; kind: string; type: string;
 export type Decision = { ok: true; status: string } | { ok: false; error: string }
 
 const HOLD = 'Not sent automatically: approve this one yourself.'
-export const STOP_LINE = 'If you would rather not hear from us again, reply "stop" and we will not write again.'
+// Emails carry no unsubscribe line or header (the owner's choice, 5 Dec 2026):
+// a reply saying "stop" still puts the sender on the do-not-contact list.
 
 export async function decide(d: Deps, ws: string, id: number, userId: number | null, approve: boolean): Promise<Decision> {
   // claim it, so two clicks cannot send twice
@@ -45,7 +46,7 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promi
     const team = [d.env.FORWARD_TO, ...d.env.ALLOWED_EMAILS.split(',')].map((x) => (x ?? '').trim().toLowerCase()).filter(Boolean)
     if (!team.includes(to)) return { ok: false, error: `${to} is not the team's address, so this was not sent.` }
     try {
-      await send(d, { from: d.env.FROM_ADDRESS, to, subject: p.subject, text: p.body.trim(), html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env) }) })
+      await send(d, { from: d.env.FROM_ADDRESS, to, subject: p.subject, text: p.body.trim(), html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env), links: footerLinks(d.env) }) })
       return { ok: true }
     } catch (e) { return { ok: false, error: (e as Error).message } }
   }
@@ -58,17 +59,17 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean): Promi
   const [dnc] = await d.sql(`select 1 from do_not_contact where workspace_id = $1 and email = $2`, [ws, to])
   if (dnc) return { ok: false, error: `${to} asked not to be contacted.` }
 
-  const body = `${p.body.trim()}\n\n${STOP_LINE}`
+  const links = footerLinks(d.env)
+  const body = `${p.body.trim()}\n\n${footerText(links)}`
   const [m] = await d.sql<{ id: number }>(
     `insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body)
      values ($1, 'outreach', 'out', $2, $3, $4, $5, $6) returning id`,
-    [ws, p.contact_id, d.env.FROM_ADDRESS, to, p.subject, body])
+    [ws, p.contact_id, d.env.FROM_ADDRESS, to, p.subject, p.body.trim()])
   const replyTo = `replies+${m.id}@${d.env.REPLY_DOMAIN}`
   try {
     const providerId = await send(d, {
       from: d.env.FROM_ADDRESS, to, subject: p.subject, text: body, replyTo,
-      html: brandedHtml({ subject: p.subject, body: p.body, footer: STOP_LINE, appUrl: appUrl(d.env) }),
-      headers: { 'List-Unsubscribe': `<mailto:${replyTo}?subject=stop>` },
+      html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env), links }),
     })
     await d.sql(`update messages set provider_id = $2 where id = $1`, [m.id, providerId])
     await d.sql(`update contacts set stage = case when stage = 'New' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, p.contact_id, d.now()])

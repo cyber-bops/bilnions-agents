@@ -54,7 +54,7 @@ export function ApprovalItem({ a, onDone, showAgent = true }: { a: Approval; onD
           )}
           {a.type === 'post' && <p className="meta"><span>Channel</span>{a.payload?.channel}</p>}
           <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={Math.min(14, Math.max(4, body.split('\n').length + 1))} aria-label="Draft" />
-          {a.type === 'email' && !a.payload?.internal && <p className="note">A line telling them they can reply “stop” is added at the end. Replies come back to Mail.</p>}
+          {a.type === 'email' && !a.payload?.internal && <p className="note">It goes out with Zome's links at the bottom. Replies come back to Mail.</p>}
           {a.type === 'post' && <p className="note">Approved posts are not published automatically yet: copy it to {a.payload?.channel} when you are ready.</p>}
         </div>
       )}

@@ -38,7 +38,24 @@ function split(body: string): { paras: string[]; sig: string[] | null } {
   return { paras, sig: null }
 }
 
-export function brandedHtml(o: { subject: string; body: string; footer?: string; appUrl: string }): string {
+export type FooterLink = { label: string; url: string }
+
+// The website and the social pages, from the Worker's settings (wrangler.toml [vars]).
+export function footerLinks(env: { WEBSITE_URL?: string; SOCIAL_LINKEDIN?: string; SOCIAL_X?: string; SOCIAL_INSTAGRAM?: string; SOCIAL_FACEBOOK?: string }): FooterLink[] {
+  const site = env.WEBSITE_URL || 'https://usezome.com'
+  return [
+    { label: site.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), url: site },
+    { label: 'LinkedIn', url: env.SOCIAL_LINKEDIN ?? '' },
+    { label: 'X', url: env.SOCIAL_X ?? '' },
+    { label: 'Instagram', url: env.SOCIAL_INSTAGRAM ?? '' },
+    { label: 'Facebook', url: env.SOCIAL_FACEBOOK ?? '' },
+  ].filter((l) => /^https:\/\//.test(l.url))
+}
+
+// The same links for the plain-text copy of an email.
+export const footerText = (links: FooterLink[]) => `Zome${links.map((l, i) => (i === 0 ? ` · ${l.label}` : ` · ${l.label}: ${l.url}`)).join('')}`
+
+export function brandedHtml(o: { subject: string; body: string; footer?: string; appUrl: string; links?: FooterLink[] }): string {
   const { paras, sig } = split(o.body)
   const pre = paras[0]?.replace(/\s+/g, ' ').slice(0, 120) ?? ''
   const rows = paras.map((p, i) =>
@@ -47,7 +64,9 @@ export function brandedHtml(o: { subject: string; body: string; footer?: string;
     <p style="margin:0;font-family:${TEXT};font-size:16px;line-height:1.4;font-weight:600;color:${INK};">${esc(sig[0])}</p>
     ${sig.slice(1).map((l) => `<p style="margin:2px 0 0;font-family:${TEXT};font-size:13px;line-height:1.45;color:${INK2};">${para(l)}</p>`).join('')}
   </td></tr>` : ''
-  const foot = [o.footer ? esc(o.footer) : '', `Zome · <a href="https://usezome.com" style="color:${INK3};text-decoration:underline;">usezome.com</a>`].filter(Boolean).join('<br>')
+  const links = o.links?.length ? o.links : [{ label: 'usezome.com', url: 'https://usezome.com' }]
+  const linkRow = `Zome · ${links.map((l) => `<a href="${esc(l.url)}" style="color:${INK3};text-decoration:underline;">${esc(l.label)}</a>`).join(' · ')}`
+  const foot = [o.footer ? esc(o.footer) : '', linkRow].filter(Boolean).join('<br>')
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

@@ -314,8 +314,9 @@ describe('approvals', () => {
     const [msg] = await sql<any>(`select id, provider_id from messages where direction = 'out'`)
     expect(mail.to).toEqual(['desk@ikoyi.example'])
     expect(mail.reply_to).toBe(`replies+${msg.id}@reply.usezome.com`)
-    expect(mail.headers['List-Unsubscribe']).toContain('subject=stop')
-    expect(mail.text).toContain('reply "stop"')
+    expect(mail.headers?.['List-Unsubscribe']).toBeUndefined()
+    expect(mail.text).not.toContain('reply "stop"')
+    expect(mail.text).toContain('Zome · usezome.com')
     expect(msg.provider_id).toMatch(/^re_/)
     expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Contacted')
     expect((await sql<any>('select status from runs where id = $1', [runId]))[0].status).toBe('done')
@@ -703,16 +704,17 @@ describe('mail you write yourself', () => {
     const mail = net.sent().at(-1)
     expect(mail.to).toEqual(['desk@compose.example'])
     expect(mail.reply_to).toBe(`replies+${r.body.id}@reply.usezome.com`)
-    expect(mail.text).toContain('reply "stop"')
+    expect(mail.text).not.toContain('reply "stop"')
+    expect(mail.text).toContain('Zome · usezome.com')
     expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Contacted')
   })
 
-  it('replies in the conversation without the stop line to someone who wrote to us', async () => {
+  it('replies in the conversation, with Zome\'s links at the bottom', async () => {
     const net = fakeNet(), d = makeDeps(net), c = await signIn(d, net)
     const [m] = await sql<any>(`insert into messages (workspace_id, mailbox, direction, from_addr, to_addr, subject, body) values ('zome', 'outreach', 'in', 'ade@reply.example', 'replies+1@reply.usezome.com', 'Question', 'How much?') returning id`)
     const r = await c.req('POST', '/api/messages', { to: 'ade@reply.example', subject: 'Re: Question', body: 'It is free to start.', reply_to_id: m.id })
     expect(r.status).toBe(201)
-    expect(net.sent().at(-1).text).toBe('It is free to start.')
+    expect(net.sent().at(-1).text).toBe('It is free to start.\n\nZome · usezome.com')
     expect((await sql<any>('select reply_to_id, mailbox from messages where id = $1', [r.body.id]))[0]).toEqual({ reply_to_id: m.id, mailbox: 'manual' })
   })
 

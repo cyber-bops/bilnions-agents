@@ -12,7 +12,12 @@ export type Env = {
   // Zome's read-only window for agents (Zome ADR-0072)
   ZOME_API_KEY?: string
   TAVILY_API_KEY?: string
-  APP_URL?: string            // defaults to https://agents.usezome.com
+  APP_URL?: string
+  WEBSITE_URL?: string         // the website in every email's footer
+  SOCIAL_LINKEDIN?: string
+  SOCIAL_X?: string
+  SOCIAL_INSTAGRAM?: string
+  SOCIAL_FACEBOOK?: string            // defaults to https://agents.usezome.com
   ZOME_API_URL?: string
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string

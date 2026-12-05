@@ -1,7 +1,6 @@
 import type { Deps } from './env'
 import { send, appUrl } from './mailer'
-import { brandedHtml } from './brand'
-import { STOP_LINE } from './approvals'
+import { brandedHtml, footerLinks, footerText } from './brand'
 import { EMAIL_RE } from './util'
 
 // Mail the person writes themselves, from FROM_ADDRESS, with the same reply
@@ -26,21 +25,21 @@ export async function compose(d: Deps, ws: string, m: Draft): Promise<Sent> {
   const [n] = await d.sql<{ n: string }>(`select count(*) n from messages where workspace_id = $1 and direction = 'out' and mailbox = 'manual' and created_at >= $2`, [ws, since])
   if (Number(n.n) >= COMPOSE_PER_DAY) return { ok: false, status: 429, error: `That is ${COMPOSE_PER_DAY} emails in a day, the most Bilnions sends by hand. Try again tomorrow.` }
 
-  // the conversation it belongs to, and whether they have ever written to us
+  // the conversation it belongs to
   let replyOf: { id: number; contact_id: number | null } | undefined
   if (m.replyTo) [replyOf] = await d.sql<{ id: number; contact_id: number | null }>(`select id, contact_id from messages where workspace_id = $1 and id = $2`, [ws, Number(m.replyTo)])
   const [ct] = await d.sql<{ id: number }>(`select id from contacts where workspace_id = $1 and lower(email) = $2`, [ws, to])
   const contactId = replyOf?.contact_id ?? ct?.id ?? null
-  const [heard] = await d.sql(`select 1 from messages where workspace_id = $1 and direction = 'in' and lower(from_addr) = $2 limit 1`, [ws, to])
-  const body = heard ? text : `${text}\n\n${STOP_LINE}`
+  const links = footerLinks(d.env)
+  const body = `${text}\n\n${footerText(links)}`
 
   const [row] = await d.sql<{ id: number }>(
     `insert into messages (workspace_id, mailbox, direction, contact_id, reply_to_id, from_addr, to_addr, subject, body, created_at)
      values ($1, 'manual', 'out', $2, $3, $4, $5, $6, $7, $8) returning id`,
-    [ws, contactId, replyOf?.id ?? null, d.env.FROM_ADDRESS, to, subject, body, d.now()])
+    [ws, contactId, replyOf?.id ?? null, d.env.FROM_ADDRESS, to, subject, text, d.now()])
   const replyAddr = `replies+${row.id}@${d.env.REPLY_DOMAIN}`
   try {
-    const providerId = await send(d, { from: d.env.FROM_ADDRESS, to, subject, text: body, html: brandedHtml({ subject, body: text, footer: heard ? undefined : STOP_LINE, appUrl: appUrl(d.env) }), replyTo: replyAddr, headers: { 'List-Unsubscribe': `<mailto:${replyAddr}?subject=stop>` } })
+    const providerId = await send(d, { from: d.env.FROM_ADDRESS, to, subject, text: body, html: brandedHtml({ subject, body: text, appUrl: appUrl(d.env), links }), replyTo: replyAddr })
     await d.sql(`update messages set provider_id = $2 where id = $1`, [row.id, providerId])
   } catch (e) {
     await d.sql(`delete from messages where id = $1`, [row.id])

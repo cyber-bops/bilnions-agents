@@ -17,6 +17,12 @@ REPLY_DOMAIN = "reply.usezome.com"
 FORWARD_TO = "bops@usezome.com"
 LOGIN_FROM = "Bilnions <agents@usezome.com>"
 WORKSPACE = "zome"
+# the footer of every email: the website, then any social page set here (full https:// links)
+WEBSITE_URL = "https://usezome.com"
+SOCIAL_LINKEDIN = ""
+SOCIAL_X = ""
+SOCIAL_INSTAGRAM = ""
+SOCIAL_FACEBOOK = ""
 
 # Secrets (set with `npx wrangler secret put NAME`, never written here):
 #   DATABASE_URL, GROQ_API_KEY, RESEND_API_KEY, PLACES_API_KEY
