@@ -153,13 +153,33 @@ const saveContact: Tool = {
     let note = ''
     // only an address a tool actually returned in this run
     if (email && !c.seen.toLowerCase().includes(email)) { note = ` The email ${email} was left out: it did not come from a search or a website in this run.`; email = null }
+    // the same business already saved: by place, email, or name (capitals, spaces and punctuation ignored)
+    const key = String(a.business).toLowerCase().replace(/[^a-z0-9]+/g, '')
+    const [ex] = await c.d.sql<{ id: number; email: string | null; phone: string | null; area: string | null; website: string | null }>(
+      `select id, email, phone, area, website from contacts where workspace_id = $1
+         and ((place_id is not null and place_id = $2) or (email is not null and lower(email) = $3) or regexp_replace(lower(business), '[^a-z0-9]+', '', 'g') = $4)
+       order by (email is not null) desc, id limit 1`, [c.ws, a.place_id ?? null, email, key])
+    if (ex) {
+      // fill in what it was missing, never overwrite what it has
+      const filled: string[] = []
+      const set = (col: string, have: string | null, v: unknown) => { if (!have && v) filled.push(col); return !have && v ? String(v).slice(0, 300) : have }
+      const nextEmail = ex.email ?? email
+      if (!ex.email && email) {
+        const [taken] = await c.d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [c.ws, email, ex.id])
+        if (taken) return `Already a contact (${ex.id}); ${email} belongs to another contact, so nothing was changed.`
+      }
+      const phone = set('phone', ex.phone, a.phone), area = set('area', ex.area, a.area), website = set('website', ex.website, a.website)
+      if (!ex.email && email) filled.unshift('email')
+      if (!filled.length) return `Already a contact (${ex.id}); not saved again.${note}`
+      await c.d.sql(`update contacts set email = $3, email_source = case when email is null and $3::text is not null then 'website' else email_source end, phone = $4, area = $5, website = $6 where workspace_id = $1 and id = $2`,
+        [c.ws, ex.id, nextEmail, phone, area, website])
+      return `Already a contact (${ex.id}); added its ${filled.join(', ')}.${note}`
+    }
     const rows = await c.d.sql<{ id: number }>(
       `insert into contacts (workspace_id, business, email, email_source, phone, area, website, place_id, source)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing returning id`,
       [c.ws, String(a.business).slice(0, 200), email, email ? 'website' : null, a.phone ?? null, a.area ?? null, a.website ?? null, a.place_id ?? null, `agent:${c.kind}`])
-    if (rows.length) return `Saved as contact ${rows[0].id}.${note}`
-    const [ex] = await c.d.sql<{ id: number }>(`select id from contacts where workspace_id = $1 and ((place_id is not null and place_id = $2) or (email is not null and lower(email) = $3)) limit 1`, [c.ws, a.place_id ?? null, email])
-    return ex ? `Already a contact (${ex.id}); not saved again.` : 'Not saved.'
+    return rows.length ? `Saved as contact ${rows[0].id}.${note}` : 'Not saved: it clashes with an existing contact.'
   },
 }
 

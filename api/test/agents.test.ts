@@ -1039,6 +1039,36 @@ describe('Tempo and meetings', () => {
   })
 })
 
+describe('no duplicate contacts, and deleting them', () => {
+  it('recognises a clinic it already saved by name, and fills in what was missing', async () => {
+    const net = fakeNet({ sites: { 'https://georgesmedical.example/': '<html>Contact us: hello@georgesmedical.example</html>' }, model: [
+      { calls: [{ name: 'save_contact', args: { business: 'George\u2019s Memorial Medical Centre', area: 'Lekki, Lagos' } }] },
+      { calls: [{ name: 'find_email', args: { website: 'georgesmedical.example' } }] },
+      { calls: [{ name: 'save_contact', args: { business: "George's Memorial Medical Centre", email: 'hello@georgesmedical.example', website: 'georgesmedical.example' } }] },
+      { content: 'Done.' },
+    ] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Find it', 'ask'))
+    const rows = await sql<any>(`select business, email, website, area from contacts`)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ email: 'hello@georgesmedical.example', website: 'georgesmedical.example', area: 'Lekki, Lagos' })
+    const tools = chats(net).at(-1)!.body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[2]).toContain('added its email, website')
+  })
+
+  it('deletes the contacts picked, and declines drafts still waiting for them', async () => {
+    const net = fakeNet({}), d = makeDeps(net), c = await signIn(d, net)
+    const a = (await c.req('POST', '/api/contacts', { business: 'A Clinic', email: 'a@a.example' })).body
+    const b = (await c.req('POST', '/api/contacts', { business: 'B Clinic' })).body
+    const keep = (await c.req('POST', '/api/contacts', { business: 'C Clinic' })).body
+    await sql(`insert into approvals (workspace_id, kind, type, title, detail, payload) values ('zome', 'dome', 'email', 'Email to A Clinic', 'x', $1)`, [JSON.stringify({ contact_id: a.id, to: 'a@a.example', subject: 's', body: 'b' })])
+    expect((await c.req('POST', '/api/contacts/delete', { ids: [] })).status).toBe(400)
+    expect((await c.req('POST', '/api/contacts/delete', { ids: [a.id, b.id] })).body.deleted).toBe(2)
+    expect((await sql<any>(`select id from contacts`)).map((r) => Number(r.id))).toEqual([Number(keep.id)])
+    expect((await sql<any>(`select status from approvals`))[0].status).toBe('declined')
+  })
+})
+
 describe('editing a contact', () => {
   it('adds an email by hand, which agents may then write to', async () => {
     const net = fakeNet({}), d = makeDeps(net), c = await signIn(d, net)

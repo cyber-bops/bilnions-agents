@@ -1027,3 +1027,15 @@ button.tline-row:hover { background: var(--wash); }
 .recent-row .dot-s.waiting { background: var(--alert); }
 .recent-row .dot-s.done { background: #17B26A; }
 .recent-row .dot-s.failed, .recent-row .dot-s.stopped { background: #B4381A; }
+
+/* picking contacts */
+.table th.pick-cell, .table td.pick-cell { width: 36px; padding-right: 0; }
+.table .pick-cell input { width: 15px; height: 15px; accent-color: var(--ink); cursor: pointer; }
+.table tr.picked td { background: #F6F7FF; }
+.bulk-bar { position: sticky; top: 64px; z-index: 5; display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 8px 10px 8px 16px; border-radius: 12px; background: var(--ink); color: #fff; box-shadow: var(--shadow-lg); }
+.bulk-bar b { font-size: 13.5px; font-weight: 600; margin-right: auto; }
+.bulk-bar .btn.ghost { color: #fff; background: transparent; }
+.bulk-bar .btn.ghost:hover { background: rgba(255,255,255,.12); }
+.btn.danger { background: #B4381A; color: #fff; box-shadow: none; }
+.btn.danger:hover { background: #9A2F15; }
+.btn.danger .ic { stroke: #fff; }

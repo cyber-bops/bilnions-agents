@@ -389,7 +389,7 @@ const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
 // One contact in a floating panel beside the list: who they are, where they
 // stand, every email with them, and a box to write to them. The list stays
 // usable; up and down move through it.
-function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Contact; onClose: () => void; onChange: () => void; onStep: (d: -1 | 1) => void; canUp: boolean; canDown: boolean }) {
+function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown, onDelete }: { c: Contact; onClose: () => void; onChange: () => void; onStep: (d: -1 | 1) => void; canUp: boolean; canDown: boolean; onDelete: () => void }) {
   const mail = useApi<Message[]>(`/messages?contact_id=${c.id}&limit=100`)
   const [stage, setStage] = useState(c.stage)
   const [opened, setOpened] = useState<number | null>(null)
@@ -462,6 +462,7 @@ function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Con
           {c.email && <button className="btn" onClick={copy}><Icon name="file" />Copy email</button>}
           {c.website && <a className="btn" href={site(c.website)} target="_blank" rel="noreferrer"><Icon name="arrow" />Website</a>}
           {!editing && <button className="btn" onClick={() => startEdit('all')}><Icon name="edit" />Edit</button>}
+          {!editing && <button className="btn ghost danger-text" onClick={onDelete}>Delete</button>}
         </div>
 
         {writing && c.email && (
@@ -534,6 +535,7 @@ export function Contacts() {
   const [msg, setMsg] = useState<string | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const timer = useRef<number>()
+  useEffect(() => { setPicked(new Set()) }, [stage, q2])
   const onSearch = (v: string) => { setSearch(v); window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setQ2(v.trim()), 300) }
 
   const importCsv = async (f: File) => {
@@ -545,6 +547,21 @@ export function Contacts() {
     e.preventDefault()
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
     try { await api('/contacts', { body: f }); setAdding(false); toast(`${f.business} added`); q.reload() } catch (err) { setMsg((err as Error).message) }
+  }
+  // picking contacts to delete
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const shown = q.data ?? []
+  const allPicked = shown.length > 0 && shown.every((c) => picked.has(c.id))
+  const toggle = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  const pickAll = () => setPicked(allPicked ? new Set() : new Set(shown.map((c) => c.id)))
+  const removePicked = async (ids = [...picked]) => {
+    if (!ids.length) return
+    if (!confirm(ids.length === 1 ? 'Delete this contact? Its emails stay in Mail.' : `Delete ${ids.length} contacts? Their emails stay in Mail.`)) return
+    try {
+      const r = await api<{ deleted: number }>('/contacts/delete', { body: { ids } })
+      toast(r.deleted === 1 ? 'Contact deleted' : `${r.deleted} contacts deleted`)
+      setPicked(new Set()); if (openId && ids.includes(openId)) setOpenId(null); q.reload()
+    } catch (e) { toast((e as Error).message, 'err') }
   }
   const setStageOf = async (c: Contact, s: string) => {
     try { await api(`/contacts/${c.id}`, { method: 'PATCH', body: { stage: s } }); q.reload() } catch (e) { setMsg((e as Error).message) }
@@ -572,13 +589,21 @@ export function Contacts() {
         {['', ...STAGES].map((f) => <button key={f} className={`chip-f${stage === f ? ' on' : ''}`} onClick={() => setStage(f)}>{f || 'All'}</button>)}
         <label className="search"><Icon name="search" /><input value={search} onChange={(e) => onSearch(e.target.value)} placeholder="Search" aria-label="Search contacts" /></label>
       </div>
+      {picked.size > 0 && (
+        <div className="bulk-bar" role="toolbar" aria-label="Selected contacts">
+          <b>{picked.size} selected</b>
+          <button className="btn danger" onClick={() => removePicked()}><Icon name="x" />Delete</button>
+          <button className="btn ghost" onClick={() => setPicked(new Set())}>Clear</button>
+        </div>
+      )}
       <div className="table-card">
         {!q.data ? <Loading error={q.error} /> : q.data.length ? (
           <table className="table">
-            <thead><tr><th>Business</th><th>Email</th><th>Area</th><th>Stage</th><th>Last touch</th><th>Added by</th></tr></thead>
+            <thead><tr><th className="pick-cell"><input type="checkbox" checked={allPicked} onChange={pickAll} aria-label="Select all contacts" /></th><th>Business</th><th>Email</th><th>Area</th><th>Stage</th><th>Last touch</th><th>Added by</th></tr></thead>
             <tbody>
               {q.data.map((c) => (
-                <tr key={c.id} className={`link-row${openId === c.id ? ' sel' : ''}`} onClick={(e) => { if (!(e.target as HTMLElement).closest('select')) setOpenId(c.id) }}>
+                <tr key={c.id} className={`link-row${openId === c.id ? ' sel' : ''}${picked.has(c.id) ? ' picked' : ''}`} onClick={(e) => { if (!(e.target as HTMLElement).closest('select, .pick-cell')) setOpenId(c.id) }}>
+                  <td className="pick-cell" onClick={(e) => { e.stopPropagation(); toggle(c.id) }}><input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} onClick={(e) => e.stopPropagation()} aria-label={`Select ${c.business}`} /></td>
                   <td><span className="cell-c"><Avatar name={c.business} /><b>{c.business}</b></span>{c.name && <span className="mute"> · {c.name}</span>}</td>
                   <td className="mute">{c.email ?? '—'}</td>
                   <td className="mute">{c.area ?? '—'}</td>
@@ -593,7 +618,7 @@ export function Contacts() {
       </div>
       {openC && q.data && (() => {
         const i = q.data.findIndex((x) => x.id === openC.id)
-        return <ContactPanel c={openC} onClose={() => setOpenId(null)} onChange={() => q.reload()}
+        return <ContactPanel c={openC} onClose={() => setOpenId(null)} onChange={() => q.reload()} onDelete={() => removePicked([openC.id])}
           canUp={i > 0} canDown={i < q.data.length - 1}
           onStep={(d) => { const next = q.data![i + d]; if (next) setOpenId(next.id) }} />
       })()}

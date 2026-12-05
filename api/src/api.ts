@@ -311,6 +311,17 @@ export function makeApi(w: Wiring) {
     for (const r of rows.slice(0, 5000)) if (await insertContact(c.get('d'), ws(c), r, 'import')) added++
     return c.json({ added, skipped: rows.length - added })
   })
+  // Delete contacts (one or many). Their emails stay in Mail; drafts still
+  // waiting for them are declined, and meetings keep their time without them.
+  app.post('/contacts/delete', async (c) => {
+    const d = c.get('d'), b = await c.req.json().catch(() => ({}))
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter((x: number) => Number.isInteger(x) && x > 0).slice(0, 1000)
+    if (!ids.length) return c.json({ error: 'Pick the contacts to delete.' }, 400)
+    await d.sql(`update approvals set status = 'declined', decided_at = $3 where workspace_id = $1 and status = 'pending' and type = 'email' and (payload->>'contact_id')::bigint = any($2::bigint[])`, [ws(c), ids, d.now()])
+    const gone = await d.sql(`delete from contacts where workspace_id = $1 and id = any($2::bigint[]) returning id`, [ws(c), ids])
+    return c.json({ deleted: gone.length })
+  })
+
   // Edit a contact. An email the person types in is theirs to vouch for
   // (email_source 'person'), so agents may write to it.
   app.patch('/contacts/:id', async (c) => {
