@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 
 // The Bilnions: Zome's agents. Flat shapes with soft light on top, and eyes
 // that carry their feelings. Every one has its own silhouette and colour.
-export type Kind = 'dome' | 'bean' | 'block' | 'capsule'
+export type Kind = 'dome' | 'bean' | 'block' | 'capsule' | 'clock'
 export type Mood = 'calm' | 'happy' | 'curious' | 'surprised' | 'sleepy' | 'sad' | 'love'
 
 export type Agent = { kind: Kind; name: string; role: string; about: string }
@@ -12,6 +12,7 @@ export const BILNIONS: Agent[] = [
   { kind: 'bean', name: 'Tidy', role: 'Operations', about: 'Keeps onboarding moving and chases what is stuck.' },
   { kind: 'block', name: 'Ledger', role: 'Finance', about: 'Invoices, reconciles and reports the numbers.' },
   { kind: 'capsule', name: 'Buzz', role: 'Marketing', about: 'Writes posts, watches ads and tends the funnel.' },
+  { kind: 'clock', name: 'Tempo', role: 'Meetings', about: 'Keeps track of meetings and appointments, preps you and follows up.' },
 ]
 
 // Lit from the top left: a light, the body colour, and a deep tone where it turns away.
@@ -20,6 +21,7 @@ const COLOR: Record<Kind, { base: string; light: string; dark: string; tint: str
   bean: { base: '#17B26A', light: '#7BE3AE', dark: '#08804A', tint: '#E9F8F0' },
   block: { base: '#26262C', light: '#62626C', dark: '#0A0A0C', tint: '#EFEFF2' },
   capsule: { base: '#FF5EC4', light: '#FFB3E8', dark: '#D3329A', tint: '#FFEDF8' },
+  clock: { base: '#5B6CFF', light: '#ADB6FF', dark: '#3341D6', tint: '#EEF0FF' },
 }
 // where the light catches each body
 const GLINT: Record<Kind, { x: number; y: number; rx: number; ry: number; r: number }> = {
@@ -27,6 +29,7 @@ const GLINT: Record<Kind, { x: number; y: number; rx: number; ry: number; r: num
   bean: { x: 21, y: 17, rx: 6, ry: 3.2, r: -38 },
   block: { x: 20, y: 18, rx: 7, ry: 3.4, r: -30 },
   capsule: { x: 27, y: 13, rx: 4.4, ry: 2.6, r: -24 },
+  clock: { x: 23, y: 25, rx: 6.5, ry: 3.4, r: -34 },
 }
 
 // each body, and where its eyes sit
@@ -35,6 +38,8 @@ const BODY: Record<Kind, { d: string; x: number; y: number; gap: number }> = {
   bean: { d: 'M23 9c10-4 22 2 24 12 1.6 7.6-3 10-1.4 16.4C47.4 44 54 47 50 54c-4.6 8-18 9-27 4C12 52 7 42 9 31c1.6-9 5.6-18 14-22z', x: 30, y: 30, gap: 10 },
   block: { d: 'M32 9c18.4 0 23 4.6 23 23s-4.6 23-23 23S9 50.4 9 32 13.6 9 32 9z', x: 32, y: 32, gap: 11 },
   capsule: { d: 'M32 6c8 0 14 6 14 14v24c0 8-6 14-14 14s-14-6-14-14V20c0-8 6-14 14-14z', x: 32, y: 26, gap: 9 },
+  // an alarm clock: a round body and two bells on top
+  clock: { d: 'M32 15a21 21 0 1 1 0 42a21 21 0 1 1 0-42zM10.4 20.6a8 8 0 0 1 10.2-10.2zM53.6 20.6a8 8 0 0 0-10.2-10.2z', x: 32, y: 36, gap: 10 },
 }
 
 // One eye, drawn for a feeling. (cx, cy) is its centre; side is -1 left, 1 right.

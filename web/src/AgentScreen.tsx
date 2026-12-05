@@ -157,6 +157,7 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
 
 // Ideas for a first ask, matched to what each agent can do today.
 const STARTERS: Record<Kind, string[]> = {
+  clock: ['What meetings do I have this week, and what should I know before each?', 'Check the latest replies for any meeting times and add them.'],
   dome: ['Find private clinics in Lekki, find their email addresses on their websites, and draft a first email to each.', 'Who has replied, and what should I say back?'],
   bean: ['Which businesses are stuck in onboarding, and what is each one missing?', 'Which contacts have we emailed but not heard back from? Draft a short follow-up for each.'],
   block: ['Does Kora cover what we owe businesses today?', 'Anything open from the daily checks against Kora and Bachs?'],

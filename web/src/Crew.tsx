@@ -8,7 +8,7 @@ import { useHome, needs } from './api'
 const IDLE: Mood[] = ['calm', 'calm', 'calm', 'curious', 'happy', 'sleepy', 'surprised']
 
 export function Crew({ open, onOpen }: { open: Kind | null; onOpen: (k: Kind) => void }) {
-  const [moods, setMoods] = useState<Record<Kind, Mood>>({ dome: 'calm', bean: 'calm', block: 'calm', capsule: 'calm' })
+  const [moods, setMoods] = useState<Record<Kind, Mood>>({ dome: 'calm', bean: 'calm', block: 'calm', capsule: 'calm', clock: 'calm' })
   const hover = useRef<Kind | null>(null)
   const lastTouch = useRef(Date.now())
 

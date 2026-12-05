@@ -143,6 +143,7 @@ export type Goal = { id: number; kind: Kind | null; title: string; metric: strin
 export type RunDetail = RunRow & { plan: { goal: string; done_when: string; steps: PlanStep[] } | null; review: { verdict: string; notes: string[]; fixed: number } | null; rating: number | null; rating_note: string | null; ran_out?: boolean; answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
 export type Contact = { id: number; name: string | null; business: string; email: string | null; phone: string | null; area: string | null; website: string | null; stage: string; source: string; last_touch_at: string | null; created_at: string }
 export type Message = { id: number; direction: 'in' | 'out'; contact_id: number | null; business: string | null; from_addr: string; to_addr: string; subject: string; body: string; created_at: string }
+export type Meeting = { id: number; contact_id: number | null; business: string | null; email: string | null; title: string; starts_at: string; minutes: number; location: string | null; notes: string; prep: string | null; status: 'scheduled' | 'done' | 'cancelled' | 'no_show'; source: string; reminder_approval_id: number | null; followup_approval_id: number | null; created_at: string }
 export type SkillRow = { id: number; kind: Kind | null; name: string; instructions: string }
 export type ConnectorRow = { id: string; name: string; connected: boolean }
 

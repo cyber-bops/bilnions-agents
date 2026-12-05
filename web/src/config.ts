@@ -9,6 +9,7 @@ export const DEPARTMENTS: { name: string; kinds: Kind[] }[] = [
   { name: 'Operations', kinds: ['bean'] },
   { name: 'Finance', kinds: ['block'] },
   { name: 'Marketing', kinds: ['capsule'] },
+  { name: 'Meetings', kinds: ['clock'] },
 ]
 
 // Models served by Groq (console.groq.com/docs/models)
@@ -52,6 +53,11 @@ export const CONFIG: Record<Kind, Config> = {
     model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Every day at 07:00', dailyLimit: 20,
     connectors: [C.ledger, C.bachs, C.kora],
     skills: [{ name: 'Reconciliation', icon: 'check' }, { name: 'Invoicing', icon: 'file' }, { name: 'Weekly report', icon: 'chart' }],
+  },
+  clock: {
+    model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Every day at 07:00', dailyLimit: 20,
+    connectors: [C.email],
+    skills: [{ name: 'Meeting prep', icon: 'file' }, { name: 'Reminders', icon: 'clock' }, { name: 'Follow-ups', icon: 'mail' }],
   },
   capsule: {
     model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Mondays at 10:00', dailyLimit: 10,

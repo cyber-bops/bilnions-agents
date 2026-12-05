@@ -38,7 +38,7 @@ export function Empty({ icon, title, text, action }: { icon: string; title: stri
   )
 }
 
-function Loading({ error }: { error?: string | null }) {
+export function Loading({ error }: { error?: string | null }) {
   return error ? <p className="err" role="alert">{error}</p> : (
     <div className="skel" aria-busy="true" aria-label="Loading">{[0, 1, 2, 3].map((i) => <div key={i} className="skel-row"><span className="skel-dot" /><span className="skel-line" style={{ width: `${62 - i * 9}%` }} /></div>)}</div>
   )

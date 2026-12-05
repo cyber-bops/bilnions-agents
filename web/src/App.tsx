@@ -4,6 +4,7 @@ import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
 import { Usage } from './Usage'
+import { Meetings } from './Meetings'
 import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings, Knowledge } from './pages'
 import { Icon } from './icons'
 import { SignIn } from './SignIn'
@@ -30,6 +31,7 @@ const NAV = [
     { id: 'briefings', label: 'Briefings', icon: 'sun' },
   ] },
   { group: 'Work', items: [
+    { id: 'meetings', label: 'Meetings', icon: 'calendar' },
     { id: 'runs', label: 'Runs', icon: 'runs' },
     { id: 'schedules', label: 'Schedules', icon: 'calendar' },
     { id: 'contacts', label: 'Contacts', icon: 'users' },
@@ -160,6 +162,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         {screen.page === 'runs' && <Runs />}
         {screen.page === 'schedules' && <Schedules />}
         {screen.page === 'contacts' && <Contacts />}
+        {screen.page === 'meetings' && <Meetings />}
         {screen.page === 'knowledge' && <Knowledge />}
         {screen.page === 'skills' && <Skills />}
         {screen.page === 'connectors' && <Connectors />}
