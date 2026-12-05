@@ -739,7 +739,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Prospecting', 'all:Natural writing'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Follow-up templates', 'bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Outreach templates', 'dome:Prospecting', 'all:Natural writing'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
