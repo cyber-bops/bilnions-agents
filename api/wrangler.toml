@@ -17,11 +17,12 @@ REPLY_DOMAIN = "reply.usezome.com"
 FORWARD_TO = "bops@usezome.com"
 LOGIN_FROM = "Bilnions <agents@usezome.com>"
 WORKSPACE = "zome"
-# the footer of every email: the website, then any social page set here (full https:// links)
-WEBSITE_URL = "https://usezome.com"
-SOCIAL_LINKEDIN = ""
-SOCIAL_X = ""
-SOCIAL_INSTAGRAM = ""
+# the footer of every email: the website, then any social page set here (full https:// links);
+# taken from the website's own list (zome-site lib/links.ts)
+WEBSITE_URL = "https://myzome.app"
+SOCIAL_LINKEDIN = "https://www.linkedin.com/company/myzomeapp"
+SOCIAL_X = "https://x.com/myzomeapp"
+SOCIAL_INSTAGRAM = "https://www.instagram.com/myzomeapp"
 SOCIAL_FACEBOOK = ""
 
 # Secrets (set with `npx wrangler secret put NAME`, never written here):

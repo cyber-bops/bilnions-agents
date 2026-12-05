@@ -45,7 +45,9 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     ].join('\n'),
     notConnected(a.kind, d.env),
     a.instructions ? `The person's standing instructions: ${a.instructions}` : '',
-    ...skills.map((s) => `Skill "${s.name}": ${s.instructions}`),
+    // skills load on demand: each request carries a line per skill, and the agent
+    // reads the whole skill with read_skill when it gets to that kind of work
+    skills.length ? `Your skills (read the whole skill with read_skill before the work it covers, e.g. before writing any email or post, or before prospecting; then follow it):\n${skills.map((s) => `- ${s.name}: ${skillGist(s.instructions)}`).join('\n')}` : '',
     mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text}`).join('\n')}` : '',
     await editedExamples(d, ws, a.kind),
     goals.length ? `Goals you are working towards (keep them in mind and say how your work moves them):\n${goals.map((g) => `- ${g.kind ? '' : 'Company: '}${goalLine(g)}`).join('\n')}` : '',
@@ -73,6 +75,9 @@ const askShort = (ask: string) => {
   const p = askParts(ask)
   return p.text + (p.files.length ? ` (attached: ${p.files.map((f) => f.name).join(', ')})` : '')
 }
+
+// the first plain line of a skill, as its summary
+const skillGist = (text: string) => (text.split('\n').map((l) => l.trim()).find((l) => l && !/^adapted from/i.test(l)) ?? '').slice(0, 140)
 
 async function history(d: Deps, threadId: number, before: number): Promise<Msg[]> {
   const prior = await d.sql<{ id: number; ask: string; answer: string | null; error: string | null }>(
@@ -124,7 +129,7 @@ export function compact(msgs: Msg[], hard = false): Msg[] {
   return msgs.map((m, i) => {
     // the instructions: each skill cut to its opening lines
     if (hard && i === 0 && m.role === 'system') return { ...m, content: m.content.split('\n\n').map((part) => (part.startsWith('Skill "') ? cut(part, 450) : part)).join('\n\n') }
-    if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 2000 : 5000) : (hard ? 250 : 600)) }
+    if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 1800 : 3500) : (hard ? 250 : 500)) }
     if (hard && i > 0 && i < msgs.length - 1 && (m.role === 'user' || m.role === 'assistant' || m.role === 'system') && typeof m.content === 'string') return { ...m, content: cut(m.content, 700) } as Msg
     return m
   })
@@ -330,12 +335,15 @@ async function wrapUp(d: Deps, ws: string, runId: number, a: AgentRow, ctx: Ctx,
   const drafts = await d.sql<{ id: number; type: string; payload: any }>(`select id, type, payload from approvals where run_id = $1 and status = 'pending' order by id`, [runId])
   const worth = drafts.length > 0 || (ctx.plan?.steps.length ?? 0) > 1
   if (worth && d.env.GROQ_API_KEY) {
-    const skills = (msgs[0] as { content: string }).content.split('\n\n').filter((x) => x.startsWith('Skill "') || x.startsWith("The person's standing") || x.startsWith('About Zome')).join('\n\n')
+    // the rules that matter for checking: the person's instructions, and the full skills when there are drafts
+    const rules = (msgs[0] as { content: string }).content.split('\n\n').filter((x) => x.startsWith("The person's standing") || x.startsWith('About Zome'))
+    const full = drafts.length ? await d.sql<{ name: string; instructions: string }>(`select name, instructions from skills where workspace_id = $1 and (kind is null or kind = $2) and instructions <> '' order by id`, [ws, a.kind]) : []
+    const skills = [...rules, ...full.map((x) => `Skill "${x.name}": ${x.instructions}`)].join('\n\n')
     const brief = [
       `Task: ${msgs.find((m) => m.role === 'user')?.content ?? ''}`,
       ctx.plan ? `Plan: ${JSON.stringify(ctx.plan)}` : '',
-      `Rules and skills the work must follow:\n${skills.slice(0, 9000)}`,
-      `What the tools returned (the only source of facts):\n${ctx.seen.slice(-9000) || '(nothing)'}`,
+      `Rules and skills the work must follow:\n${skills.slice(0, 7000)}`,
+      `What the tools returned (the only source of facts):\n${ctx.seen.slice(-6000) || '(nothing)'}`,
       drafts.length ? `Drafts waiting for approval:\n${JSON.stringify(drafts.map((x) => ({ id: Number(x.id), type: x.type, ...x.payload })))}` : 'No drafts.',
       `The agent's answer:\n${answer}`,
     ].filter(Boolean).join('\n\n')

@@ -498,6 +498,19 @@ const draftMeetingEmail: Tool = {
   },
 }
 
+// A skill in full, when the agent gets to the work it covers.
+const readSkill: Tool = {
+  parallel: true,
+  spec: fn('read_skill', 'Read one of your skills in full (their names are listed in your instructions). Do it before the work the skill covers, then follow it.', { name: str('The skill name, as listed') }, ['name']),
+  icon: 'bolt', step: (a) => `Reading the skill: ${String(a.name ?? '').slice(0, 60)}`,
+  async run(c, a) {
+    const want = String(a.name ?? '').trim().toLowerCase()
+    const rows = await c.d.sql<{ name: string; instructions: string }>(`select name, instructions from skills where workspace_id = $1 and (kind is null or kind = $2) and instructions <> ''`, [c.ws, c.kind])
+    const hit = rows.find((r) => r.name.toLowerCase() === want) ?? rows.find((r) => r.name.toLowerCase().includes(want) || want.includes(r.name.toLowerCase()))
+    return hit ? `Skill "${hit.name}":\n${hit.instructions}` : `No skill called "${a.name}". Your skills: ${rows.map((r) => r.name).join(', ') || 'none'}.`
+  },
+}
+
 // The agent's own plan, ticked off as it goes (shown to the person).
 const updatePlan: Tool = {
   spec: fn('update_plan', 'Mark a step of your plan as doing, done or skipped, with a short note. Keep the person informed as you work.', {
@@ -582,11 +595,11 @@ const note: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, updatePlan, remember, note],
-  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, updatePlan, remember, note],
-  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, updatePlan, remember, note],
-  capsule: [draftPost, searchWeb, readWebsite, updatePlan, remember, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, readSkill, updatePlan, remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, updatePlan, remember, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, updatePlan, remember, note],
+  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, updatePlan, remember, note],
+  capsule: [draftPost, searchWeb, readWebsite, readSkill, updatePlan, remember, note],
 }
 
 // Said to an agent whose data is not connected, so it says so rather than guess.

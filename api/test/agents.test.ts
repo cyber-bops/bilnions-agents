@@ -747,10 +747,10 @@ describe('marketing skills', () => {
     const d = makeDeps(net)
     await execute(d, 'zome', await startRun(d, 'zome', 'capsule', 'posts', 'ask'))
     const sys = chats(net)[0].body.messages[0].content
-    expect(sys).toContain('Skill "Social posts"')
-    expect(sys).not.toContain('Skill "Cold email"')
-    expect(sys).toContain('Skill "Natural writing"') // every agent
-    expect(sys).toContain('Skill "LinkedIn posts"')
+    expect(sys).toContain('- Social posts:')
+    expect(sys).not.toContain('- Cold email:')
+    expect(sys).toContain('- Natural writing:') // every agent
+    expect(sys).toContain('- LinkedIn posts:')
   })
 })
 
@@ -1253,6 +1253,19 @@ describe('the two failures from 5 Dec', () => {
   })
 })
 
+describe('skills load on demand', () => {
+  it('lists each skill in a line, and reads one in full when asked', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'read_skill', args: { name: 'outreach templates' } }] }, { content: 'Read it.' }] })
+    const d = makeDeps(net)
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Write to Cedarcare', 'ask'))
+    const first = chats(net)[0].body.messages[0].content
+    expect(first).toContain('- Outreach templates:')
+    expect(first).not.toContain('Version A, clinics with HMO patients') // the full text is not in every request
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool').content
+    expect(tool).toContain('Version A, clinics with HMO patients')
+  })
+})
+
 describe('speed', () => {
   it('runs lookups asked for together at the same time, and keeps their order', async () => {
     const net = fakeNet({ model: [
@@ -1471,7 +1484,7 @@ describe('a busy Groq', () => {
   it('shortens older tool results so each request stays small', () => {
     const long = 'x'.repeat(2000)
     const out = compact([{ role: 'system', content: 's' }, { role: 'tool', tool_call_id: 'a', content: long }, { role: 'tool', tool_call_id: 'b', content: long }, { role: 'tool', tool_call_id: 'c', content: long }])
-    expect(out.map((m: any) => m.content.length)).toEqual([1, 600 + '\n[shortened; you already read this]'.length, 2000, 2000])
+    expect(out.map((m: any) => m.content.length)).toEqual([1, 500 + '\n[shortened; you already read this]'.length, 2000, 2000])
   })
 
   it('asks for plans in plain English, not tool calls', async () => {
