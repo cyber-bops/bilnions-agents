@@ -305,8 +305,10 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
 
   // the conversation on screen: the one in the address, else the latest
   const threads = useApi<ThreadRow[]>(`/runs?kind=${kind}&threads=1&limit=30`, 15_000)
-  // opening an agent shows its own page; a conversation opens only when you pick one
-  const current = runId === 'new' || runId == null ? null : runId
+  // opening an agent shows its own page; it goes straight to a conversation
+  // only while one is working, otherwise you pick
+  const working = (threads.data ?? []).find((t) => t.kind === kind && t.status === 'running')
+  const current = runId === 'new' ? null : runId ?? working?.id ?? null
   const [poll, setPoll] = useState<number | undefined>(undefined)
   // what you just sent, shown at once while the server catches up
   const [outbox, setOutbox] = useState<{ text: string; files: string[]; after: number } | null>(null)
