@@ -1016,3 +1016,14 @@ button.tline-row:hover { background: var(--wash); }
 .field-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
 .danger-text { color: #B4381A; justify-self: start; }
 @media (max-width: 640px) { .meeting-row { grid-template-columns: 62px minmax(0, 1fr); } .m-tags { grid-column: 2; } .field-row { grid-template-columns: 1fr 1fr; } }
+
+/* an agent's own page: recent conversations, picked by you */
+.recent-convos { margin-top: 26px; }
+.recent-convos ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.recent-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; color: var(--ink); text-decoration: none; font-size: 14px; }
+.recent-row:hover { background: var(--hover); }
+.recent-row .dot-s { width: 7px; height: 7px; border-radius: 50%; background: var(--rule); flex: none; }
+.recent-row .dot-s.running { background: var(--accent); }
+.recent-row .dot-s.waiting { background: var(--alert); }
+.recent-row .dot-s.done { background: #17B26A; }
+.recent-row .dot-s.failed, .recent-row .dot-s.stopped { background: #B4381A; }

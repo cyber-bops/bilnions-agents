@@ -305,7 +305,8 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
 
   // the conversation on screen: the one in the address, else the latest
   const threads = useApi<ThreadRow[]>(`/runs?kind=${kind}&threads=1&limit=30`, 15_000)
-  const current = runId === 'new' ? null : runId ?? (threads.data?.[0]?.kind === kind ? threads.data[0].id : null)
+  // opening an agent shows its own page; a conversation opens only when you pick one
+  const current = runId === 'new' || runId == null ? null : runId
   const [poll, setPoll] = useState<number | undefined>(undefined)
   // what you just sent, shown at once while the server catches up
   const [outbox, setOutbox] = useState<{ text: string; files: string[]; after: number } | null>(null)
@@ -451,6 +452,23 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           <div className="starters">
             <p className="group-name">Try asking</p>
             {STARTERS[kind].map((s) => <button key={s} className="starter" onClick={() => send(s)} disabled={sending}><Icon name="up" />{s}</button>)}
+          </div>
+        )}
+        {fresh && !outbox && (threads.data ?? []).filter((t) => t.kind === kind).length > 0 && (
+          <div className="recent-convos">
+            <p className="group-name">Recent conversations</p>
+            <ul>
+              {(threads.data ?? []).filter((t) => t.kind === kind).slice(0, 6).map((t) => (
+                <li key={t.id}>
+                  <a href={`#/agent/${slug}/${t.id}`} className="recent-row">
+                    <span className={`dot-s ${t.status}`} aria-hidden="true" />
+                    <span className="grow ell">{t.ask.split('\n\n<<file ')[0]}</span>
+                    <span className="mute small">{t.status === 'running' ? 'Working' : t.status === 'waiting' ? 'Needs you' : t.status === 'failed' ? 'Stopped' : ''}</span>
+                    <time className="mute small">{ago(t.last_at)}</time>
+                  </a>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
 
