@@ -280,6 +280,43 @@ const searchWeb: Tool = {
   },
 }
 
+// Public social pages, found through web search (Tavily), limited to the
+// social sites. No sign-in, no messages, nothing behind a login: only what a
+// search engine shows of a business's public page (its name, bio, and any
+// phone, email or website in it).
+const SOCIAL: Record<string, string[]> = {
+  instagram: ['instagram.com'], facebook: ['facebook.com'], linkedin: ['linkedin.com'], x: ['x.com', 'twitter.com'], tiktok: ['tiktok.com'],
+}
+const searchSocials: Tool = {
+  spec: fn('search_socials', "Find businesses through their public social media pages (Instagram, Facebook, LinkedIn, X, TikTok), e.g. clinics in Lekki that are active on Instagram. Read only: it never signs in, posts or messages. Use it alongside the map and web search for each neighbourhood; many Lagos clinics list their phone, email or website in their bio. Save a business with its page address as the website if it has no site of its own.", {
+    query: str('What to look for, e.g. "private clinic Lekki Phase 1" or "dental clinic Ajah"'),
+    platforms: { type: 'array', items: { type: 'string', enum: Object.keys(SOCIAL) }, description: 'Which sites (default: Instagram, Facebook and LinkedIn)' },
+  }, ['query']),
+  icon: 'search', step: (a) => `Searching ${((a.platforms?.length ? a.platforms : ['instagram', 'facebook', 'linkedin']) as string[]).map((p) => (p === 'x' ? 'X' : p[0].toUpperCase() + p.slice(1))).join(', ')} for ${String(a.query ?? '').slice(0, 70)}`,
+  async run(c, a) {
+    if (!c.d.env.TAVILY_API_KEY) return 'Social search needs web search, which is not connected yet (no TAVILY_API_KEY). Use your other tools.'
+    const query = String(a.query ?? '').trim().slice(0, 300)
+    if (!query) return 'Say what to look for.'
+    const picked = (Array.isArray(a.platforms) && a.platforms.length ? a.platforms : ['instagram', 'facebook', 'linkedin']).filter((p: string) => SOCIAL[p])
+    const r = await c.d.fetch('https://api.tavily.com/search', {
+      method: 'POST', headers: { authorization: `Bearer ${c.d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query: `${query} Lagos`, max_results: 10, search_depth: 'basic', include_domains: picked.flatMap((p: string) => SOCIAL[p]) }),
+    })
+    if (!r.ok) return `Social search is not answering right now (${r.status}). Try another way.`
+    const body = (await r.json().catch(() => ({}))) as { results?: { title?: string; url?: string; content?: string }[] }
+    // a business's own page, not a single post, reel or hashtag page where we can tell
+    const pages = (body.results ?? []).filter((x) => x.url && !/\/(p|reel|reels|explore|tags|hashtag|status|posts|video)\//i.test(x.url))
+    const found = (pages.length ? pages : body.results ?? []).filter((x) => x.url).map((x) => {
+      const text = (x.content ?? '').replace(/\s+/g, ' ')
+      const emails = [...new Set(text.match(EMAIL_IN_TEXT) ?? [])].slice(0, 2)
+      const phones = [...new Set(text.match(/(?:\+234|0)[789]\d{2}[\s-]?\d{3}[\s-]?\d{4}/g) ?? [])].slice(0, 2)
+      return `- ${x.title ?? x.url}\n  ${x.url}${emails.length ? `\n  Email in bio: ${emails.join(', ')}` : ''}${phones.length ? `\n  Phone: ${phones.join(', ')}` : ''}\n  ${text.slice(0, 400)}`
+    })
+    if (!found.length) return `No public pages found for "${query}". Try other words or another platform.`
+    return untrusted('social pages', found.join('\n'))
+  },
+}
+
 const readWebsite: Tool = {
   spec: fn('read_website', "Read a business's website: its title, description, headings, services, any mention of HMOs or insurance, branches, and public email addresses. Use it to write something specific and true.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')}`,
@@ -509,7 +546,7 @@ const note: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
   bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, updatePlan, remember, note],
   block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, updatePlan, remember, note],
   clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, updatePlan, remember, note],

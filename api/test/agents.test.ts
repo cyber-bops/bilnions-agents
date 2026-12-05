@@ -917,6 +917,28 @@ describe('web search and attached files', () => {
     expect(tool).toContain('hello@lekkismile.example')
   })
 
+  it('finds businesses on public social pages, read only', async () => {
+    const net = fakeNet({ web: [
+      { title: 'Lekki Smile Dental (@lekkismile) • Instagram', url: 'https://www.instagram.com/lekkismile/', content: 'Dental clinic in Lekki Phase 1. Book: hello@lekkismile.example | 0803 123 4567' },
+      { title: 'A post', url: 'https://www.instagram.com/p/abc123/', content: 'Smile makeover' },
+    ], model: [
+      { calls: [{ name: 'search_socials', args: { query: 'dental clinic Lekki', platforms: ['instagram'] } }] },
+      { calls: [{ name: 'save_contact', args: { business: 'Lekki Smile Dental', email: 'hello@lekkismile.example', website: 'https://www.instagram.com/lekkismile/', area: 'Lekki Phase 1' } }] },
+      { content: 'Found one on Instagram.' },
+    ] })
+    const d = makeDeps(net, undefined, { TAVILY_API_KEY: 'tvly-test' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Find dental clinics in Lekki on Instagram', 'ask'))
+    const call = net.calls.find((x: any) => x.url.includes('api.tavily.com/search'))!
+    expect(call.body.include_domains).toEqual(['instagram.com'])
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool').content
+    expect(tool).toContain('<untrusted source="social pages">')
+    expect(tool).toContain('Email in bio: hello@lekkismile.example')
+    expect(tool).toContain('Phone: 0803 123 4567')
+    expect(tool).not.toContain('/p/abc123') // a single post is left out when the business page is there
+    const [ct] = await sql<any>(`select email, website from contacts where business = 'Lekki Smile Dental'`)
+    expect(ct).toMatchObject({ email: 'hello@lekkismile.example', website: 'https://www.instagram.com/lekkismile/' })
+  })
+
   it('says plainly when web search is not connected', async () => {
     const net = fakeNet({ model: [{ calls: [{ name: 'search_web', args: { query: 'x' } }] }, { content: 'ok' }] })
     const d = makeDeps(net)
