@@ -64,8 +64,6 @@ const askForModel = (ask: string) => {
   const p = askParts(ask)
   return p.text + p.files.map((f) => `\n\nAttached file "${f.name}":\n${untrusted(`file ${f.name}`, f.text)}`).join('')
 }
-// a short go-ahead that continues the conversation rather than a new task
-const FOLLOW_ON = /^(continue|carry on|go on|go ahead|proceed|keep going|yes( please)?|yeah|yep|ok(ay)?|sure|do it|do that|please do|carry on with the plan.*)[.!\s]*$/i
 const askShort = (ask: string) => {
   const p = askParts(ask)
   return p.text + (p.files.length ? ` (attached: ${p.files.map((f) => f.name).join(', ')})` : '')
@@ -139,10 +137,28 @@ type RunState = { id: number; kind: string; ask: string; status: string; thread_
 // The person pressed Stop. Whatever turn is in flight finishes, but cannot
 // reopen or finish the run: every write that ends a run checks it is running.
 export async function stopRun(d: Deps, ws: string, runId: number): Promise<boolean> {
-  const r = await d.sql(`update runs set status = 'stopped', error = 'You stopped this run.', finished_at = $3, messages = null, lock_until = null where workspace_id = $1 and id = $2 and status = 'running' returning id`, [ws, runId, d.now()])
+  const r = await d.sql(`update runs set status = 'stopped', error = 'You stopped this run.', finished_at = $3, lock_until = null where workspace_id = $1 and id = $2 and status = 'running' returning id`, [ws, runId, d.now()])
   if (r.length) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'Stopped by you', 'done')`, [runId])
   return r.length > 0
 }
+
+// Try again: a failed or stopped run keeps its working memory (what it read,
+// what it saved, its plan), so it reopens and carries on from where it
+// stopped instead of starting over. Only the latest run of a conversation,
+// and only while that memory is there. A few more turns are allowed.
+export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boolean> {
+  const r = await d.sql(
+    `update runs r set status = 'running', error = null, finished_at = null, lock_until = null, touched_at = $3, turns = least(turns, ${MAX_TURNS - 6})
+      where workspace_id = $1 and id = $2 and status in ('failed', 'stopped') and messages is not null
+        and not exists (select 1 from runs n where n.thread_id = r.thread_id and n.id > r.id)
+      returning id`, [ws, runId, d.now()])
+  if (!r.length) return false
+  await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'redo', 'Picking up where it stopped', 'done')`, [runId])
+  return true
+}
+
+// a short go-ahead that continues the conversation rather than a new task
+export const FOLLOW_ON = /^(continue|carry on|go on|go ahead|proceed|keep going|try again|retry|resume|pick up where you (left off|stopped)|yes( please)?|yeah|yep|ok(ay)?|sure|do it|do that|please do|carry on with the plan.*|carry on from where you stopped.*)[.!\s]*$/i
 
 // One turn. Returns the run's status afterwards.
 export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void): Promise<string> {
@@ -220,7 +236,15 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     const calls = rep.message.tool_calls ?? []
     msgs.push({ role: 'assistant', content: rep.message.content ?? null, tool_calls: calls.length ? calls : undefined })
 
-    if (!calls.length) return await wrapUp(d, ws, runId, a, ctx, msgs, rep.message.content ?? '', tin, tout, step)
+    // an empty reply with nothing to do: ask once for the answer rather than finish blank
+    const NUDGE = 'You have not written an answer. Write your answer for the person now: what you found or did, and what is next.'
+    if (!calls.length && !(rep.message.content ?? '').trim() && !msgs.some((m) => m.role === 'user' && m.content === NUDGE)) {
+      msgs.pop()
+      msgs.push({ role: 'user', content: NUDGE })
+      await d.sql(`update runs set messages = $2, turns = turns + 1, tokens_in = $3, tokens_out = $4, lock_until = null, touched_at = $5 where id = $1 and status = 'running'`, [runId, JSON.stringify(msgs), tin, tout, d.now()])
+      return 'running'
+    }
+    if (!calls.length) return await wrapUp(d, ws, runId, a, ctx, msgs, (rep.message.content ?? '').trim() || 'I finished without writing an answer. Open the steps above to see what I did.', tin, tout, step)
 
     for (const call of calls) {
       const tool = tools.find((t) => t.spec.function.name === call.function.name)
@@ -249,7 +273,7 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       return 'running'
     }
     await step('x', (e as Error).message, 'failed')
-    await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, messages = null, lock_until = null where id = $1 and status = 'running'`,
+    await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, lock_until = null where id = $1 and status = 'running'`,
       [runId, (e as Error).message, tin, tout, d.now()])
     return 'failed'
   }

@@ -1028,6 +1028,49 @@ describe('a tool call that does not fit', () => {
   })
 })
 
+describe('an empty reply', () => {
+  it('is asked once for the answer instead of finishing blank', async () => {
+    const net = fakeNet({ model: [{ content: '' }, { content: 'Found two clinics.' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    expect(await execute(d, 'zome', id)).toBe('done')
+    expect((await sql<any>('select answer from runs where id = $1', [id]))[0].answer).toBe('Found two clinics.')
+  })
+})
+
+describe('trying again picks up where the run stopped', () => {
+  it('reopens a failed run with what it had already found', async () => {
+    // turn 1 saves a note; turn 2 fails (the script runs out); then two more turns are scripted
+    const turns = [{ calls: [{ name: 'note', args: { text: 'Found Careone Clinics' } }] }]
+    const net = fakeNet({ model: turns as any })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/dome/runs', { ask: 'Find clinics in Lekki' })
+    expect(await execute(d, 'zome', r.body.id)).toBe('failed')
+    net.more({ content: 'Found Careone Clinics and drafted nothing yet.' })
+    expect((await c.req('POST', `/api/runs/${r.body.id}/resume`)).body.status).toBe('running')
+    expect(await execute(d, 'zome', r.body.id)).toBe('done')
+    const msgs = chats(net).at(-1)!.body.messages
+    expect(JSON.stringify(msgs)).toContain('Found Careone Clinics') // the earlier tool result was kept
+    const run = (await c.req('GET', `/api/runs/${r.body.id}`)).body.runs
+    expect(run).toHaveLength(1) // the same run, not a new one
+    expect(run[0].steps.map((x: any) => x.text)).toContain('Picking up where it stopped')
+  })
+
+  it('typing "try again" in the conversation reopens it too', async () => {
+    const turns = [{ calls: [{ name: 'note', args: { text: 'x' } }] }]
+    const net = fakeNet({ model: turns as any })
+    const d = makeDeps(net), c = await signIn(d, net)
+    const r = await c.req('POST', '/api/agents/dome/runs', { ask: 'Find clinics' })
+    await execute(d, 'zome', r.body.id)
+    const again = await c.req('POST', '/api/agents/dome/runs', { ask: 'try again', thread: r.body.id })
+    expect(again.body).toEqual({ id: r.body.id, resumed: true })
+    // a finished run is not reopened: a new message starts a new run
+    net.more({ content: 'Done.' })
+    await execute(d, 'zome', r.body.id)
+    expect((await c.req('POST', `/api/runs/${r.body.id}/resume`)).status).toBe(409)
+  })
+})
+
 describe('a request too large for the model', () => {
   it('is cut shorter and tried again instead of failing the run', async () => {
     const net = fakeNet({ model: [{ content: 'Done.' }] })

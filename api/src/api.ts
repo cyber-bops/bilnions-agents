@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
 import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, type User } from './auth'
-import { startRun, advance, stopRun, withFiles, FILE_MAX, MAX_TURNS } from './runner'
+import { startRun, advance, stopRun, resumeRun, FOLLOW_ON, withFiles, FILE_MAX, MAX_TURNS } from './runner'
 import { streamSSE } from 'hono/streaming'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
@@ -152,6 +152,11 @@ export function makeApi(w: Wiring) {
         .map((f: any) => ({ name: String(f?.name ?? 'file').slice(0, 80), text: String(f?.text ?? '') }))
       const tooBig = files.find((f: { text: string }) => f.text.length > FILE_MAX)
       if (tooBig) return c.json({ error: `${tooBig.name} is too long for the agent to read in one go (over ${FILE_MAX.toLocaleString()} characters). Send a shorter part, or import contacts from the Contacts page.` }, 400)
+      // "try again" / "continue" after a run that failed or was stopped: reopen it
+      if (b.thread && !files.length && FOLLOW_ON.test(text)) {
+        const [latest] = await d.sql<{ id: number }>(`select id from runs where workspace_id = $1 and kind = $2 and thread_id = (select thread_id from runs where workspace_id = $1 and id = $3) order by id desc limit 1`, [wid, kind, Number(b.thread)])
+        if (latest && await resumeRun(d, wid, Number(latest.id))) return c.json({ id: Number(latest.id), resumed: true }, 200)
+      }
       const id = await startRun(d, wid, kind, withFiles(text.slice(0, 4000), files.filter((f: { text: string }) => f.text.trim())), 'ask', b.thread ? Number(b.thread) : null)
       return c.json({ id }, 201)
     } catch (e) { return c.json({ error: (e as Error).message }, 400) }
@@ -188,6 +193,11 @@ export function makeApi(w: Wiring) {
     if (!r) return c.json({ error: 'Only a failed run can be dismissed.' }, 400)
     await d.sql(`insert into steps (run_id, icon, text, state) select $1, 'check', 'Dismissed', 'dismissed' where not exists (select 1 from steps where run_id = $1 and state = 'dismissed')`, [id])
     return c.json({ ok: true })
+  })
+
+  app.post('/runs/:id/resume', async (c) => {
+    const ok = await resumeRun(c.get('d'), ws(c), Number(c.req.param('id')))
+    return ok ? c.json({ status: 'running' }) : c.json({ error: 'This run cannot pick up where it stopped. Ask again instead.' }, 409)
   })
 
   app.post('/runs/:id/stop', async (c) => {

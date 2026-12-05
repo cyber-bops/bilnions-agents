@@ -66,8 +66,8 @@ export async function runDueAgents(d: Deps, ws: string): Promise<number[]> {
 export async function resumeRuns(d: Deps, ws: string): Promise<{ resumed: number; failed: number }> {
   const now = d.now().getTime()
   const old = await d.sql<{ id: number }>(
-    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3, messages = null
-       where workspace_id = $1 and status = 'running' and started_at < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
+    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3
+       where workspace_id = $1 and status = 'running' and coalesce(touched_at, started_at) < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
   for (const r of old) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run took too long and was stopped', 'failed')`, [r.id])
   const idle = await d.sql<{ id: number }>(
     `select id from runs where workspace_id = $1 and status = 'running' and coalesce(touched_at, started_at) < $2 and (lock_until is null or lock_until < $3) order by id limit 5`,

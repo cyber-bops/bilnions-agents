@@ -348,7 +348,9 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     setOutbox({ text, files: attach.map((f) => f.name), after: last?.id ?? 0 })
     setAsk(''); setFiles([])
     try {
-      const r = await api<{ id: number }>(`/agents/${kind}/runs`, { body: { ask: text, files: attach, thread: thread.data?.thread_id ?? null } })
+      const r = await api<{ id: number; resumed?: boolean }>(`/agents/${kind}/runs`, { body: { ask: text, files: attach, thread: thread.data?.thread_id ?? null } })
+      // it picked up the run that stopped, so no new message appears
+      if (r.resumed) { setOutbox(null); toast('Picking up where it stopped') }
       const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
       if (location.hash === to) thread.reload(); else location.hash = to
       threads.reload(); refreshHome()
@@ -373,6 +375,14 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
       setFiles((x) => [...x, { name: f.name, text }])
     }
     if (picker.current) picker.current.value = ''
+  }
+  // a run that failed or was stopped carries on from where it was; anything
+  // else (or an old run that kept nothing) is asked again
+  const retry = async (r: RunDetail) => {
+    if (r.status === 'failed' || r.status === 'stopped') {
+      try { await api(`/runs/${r.id}/resume`, { body: {} }); toast('Picking up where it stopped'); thread.reload(); refreshHome(); return } catch { /* ask again below */ }
+    }
+    send(askParts(r.ask).text)
   }
   const stop = async () => {
     if (!last) return
@@ -447,7 +457,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           const isLast = i === runs.length - 1
           return <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} streamed={isLast ? streamed : ''} last={isLast} onChange={() => { thread.reload(); refreshHome() }}
             onContinue={isLast ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
-            onRetry={isLast ? () => send(askParts(r.ask).text) : undefined} onEdit={isLast ? edit : undefined} />
+            onRetry={isLast ? () => retry(r) : undefined} onEdit={isLast ? edit : undefined} />
         })}
         {outbox && (
           <div className="run sending">

@@ -87,7 +87,8 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     if (opts.sites && url in opts.sites) return new Response(opts.sites[url], { headers: { 'content-type': 'text/html' } })
     return new Response('not found', { status: 404 })
   }) as typeof fetch
-  return { fetch: f, calls, sent: () => calls.filter((c) => c.url.includes('resend')).map((c) => c.body) }
+  // more: add turns to the script later in a test
+  return { fetch: f, calls, more: (...t: ModelTurn[]) => { model.push(...t) }, sent: () => calls.filter((c) => c.url.includes('resend')).map((c) => c.body) }
 }
 
 export function makeDeps(net = fakeNet(), now = () => new Date('2026-12-07T09:00:00Z'), env: Partial<Env> = {}): Deps {
