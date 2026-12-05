@@ -620,6 +620,7 @@ export function Skills() {
 const HOW: Record<string, { id: string; how: string }> = {
   'Email (usezome.com)': { id: 'email', how: 'npx wrangler secret put RESEND_API_KEY' },
   OpenStreetMap: { id: 'places', how: '© OpenStreetMap contributors' },
+  'Web search': { id: 'web', how: 'npx wrangler secret put TAVILY_API_KEY' },
   'Zome partners': { id: 'partners', how: 'npx wrangler secret put ZOME_API_KEY' },
   'Zome ledger': { id: 'ledger', how: 'npx wrangler secret put ZOME_API_KEY' },
   Bachs: { id: 'bachs', how: 'npx wrangler secret put ZOME_API_KEY' }, Kora: { id: 'kora', how: 'npx wrangler secret put ZOME_API_KEY' },

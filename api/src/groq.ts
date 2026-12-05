@@ -35,6 +35,10 @@ export class Busy extends Error {
   constructor(public waitSec: number, message: string) { super(message) }
 }
 
+// The request is bigger than this model accepts on this plan (Groq's 413).
+// Another model, or a shorter request, may still go through.
+export class TooBig extends Error {}
+
 // How long Groq asks us to wait: the Retry-After header, or "try again in 4.49s".
 export function waitFor(r: Response, message = ''): number {
   const h = Number(r.headers.get('retry-after'))
@@ -55,6 +59,7 @@ async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string)
     })
     const streamed = onText && r.ok && (r.headers.get('content-type') ?? '').includes('event-stream')
     const json = (streamed ? await readStream(r, onText!) : await r.json().catch(() => ({}))) as Body
+    if (r.status === 413 || json.error?.code === 'request_too_large') throw new TooBig(json.error?.message ?? 'The request is too large for this model')
     if (r.status === 429 || r.status >= 500) {
       const wait = r.status === 429 ? waitFor(r, json.error?.message) : 2 * (attempt + 1)
       if (attempt < 2 && wait <= 3) { await new Promise((res) => setTimeout(res, (wait + 0.5) * 1000)); continue }
@@ -106,14 +111,19 @@ async function readStream(r: Response, onText: (t: string) => void): Promise<Bod
 // next free model on the account answers this one call; the agent keeps its model.
 async function standIn<T>(d: Deps, model: string, call: (m: string) => Promise<T>): Promise<{ res: T; used: string }> {
   try { return { res: await call(model), used: model } } catch (e) {
-    if (!(e instanceof Busy)) throw e
-    let wait = e.waitSec
+    if (!(e instanceof Busy) && !(e instanceof TooBig)) throw e
+    let wait = e instanceof Busy ? e.waitSec : Infinity
     const others = PREFERRED.filter((m) => m !== model)
     const onAccount = await listModels(d)
     for (const m of others.filter((x) => onAccount.includes(x))) {
-      try { return { res: await call(m), used: m } } catch (x) { if (!(x instanceof Busy)) throw x; wait = Math.min(wait, x.waitSec) }
+      try { return { res: await call(m), used: m } } catch (x) {
+        if (x instanceof Busy) wait = Math.min(wait, x.waitSec)
+        else if (!(x instanceof TooBig)) throw x
+      }
     }
-    throw new Busy(wait, e.message)
+    // some model was only busy: wait for it; every one refused the size: say so
+    if (wait !== Infinity) throw new Busy(wait, e.message)
+    throw new TooBig(e.message)
   }
 }
 
@@ -153,7 +163,7 @@ export async function think<T>(d: Deps, model: string, system: string, user: str
   // a plan or a review is a nice-to-have: when every model is busy, go without
   let first
   try { first = await standIn(d, model, (m) => post(d, { model: m, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.2, max_tokens: maxTokens, response_format: { type: 'json_object' } })) }
-  catch (e) { if (e instanceof Busy) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }; throw e }
+  catch (e) { if (e instanceof Busy || e instanceof TooBig) return { data: null, usage: { prompt_tokens: 0, completion_tokens: 0 } }; throw e }
   const { r, body } = first.res
   let res = { r, body }
   if (!r.ok && r.status === 404) {

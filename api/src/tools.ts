@@ -303,6 +303,22 @@ const readWebsite: Tool = {
       } catch { /* that page did not load */ }
       if (pages.join('').length > 5000) break
     }
+    // little or nothing came back (a site built with scripts, or one that blocks
+    // plain requests): ask Tavily Extract, which reads the page as a browser would
+    const got = pages.join(' ').length
+    if (got < 600 && c.d.env.TAVILY_API_KEY) {
+      try {
+        const r = await c.d.fetch('https://api.tavily.com/extract', {
+          method: 'POST', headers: { authorization: `Bearer ${c.d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ urls: [base.toString()] }), signal: AbortSignal.timeout(20_000),
+        })
+        const text = r.ok ? String(((await r.json()) as { results?: { raw_content?: string }[] }).results?.[0]?.raw_content ?? '').replace(/\s+/g, ' ').trim() : ''
+        if (text) {
+          for (const m of text.match(EMAIL_IN_TEXT) ?? []) if (!/\.(png|jpe?g|gif|svg|webp)$/i.test(m)) emails.add(m.toLowerCase())
+          pages.push(`[read through Tavily] ${text.slice(0, 3000)}`)
+        }
+      } catch { /* keep what the plain read found */ }
+    }
     if (!pages.length) return `${base.hostname} did not load. Try find_email, or work from the listing.`
     return untrusted('website', `${base.hostname}${emails.size ? `\nEmail addresses: ${[...emails].slice(0, 5).join(', ')}` : ''}\n${pages.join('\n\n')}`)
   },

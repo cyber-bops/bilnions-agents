@@ -908,6 +908,15 @@ describe('web search and attached files', () => {
     expect(tool.content).toContain('https://lekkiclinic.example')
   })
 
+  it('reads a script-built website through Tavily Extract', async () => {
+    const net = fakeNet({ sites: {}, extract: 'Lekki Smile Clinic. Dental care in Lekki Phase 1. We accept HMOs. Contact hello@lekkismile.example', model: [{ calls: [{ name: 'read_website', args: { website: 'lekkismile.example' } }] }, { content: 'ok' }] })
+    const d = makeDeps(net, undefined, { TAVILY_API_KEY: 'tvly-test' })
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Read it', 'ask'))
+    const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool').content
+    expect(tool).toContain('read through Tavily')
+    expect(tool).toContain('hello@lekkismile.example')
+  })
+
   it('says plainly when web search is not connected', async () => {
     const net = fakeNet({ model: [{ calls: [{ name: 'search_web', args: { query: 'x' } }] }, { content: 'ok' }] })
     const d = makeDeps(net)
@@ -1016,6 +1025,29 @@ describe('a tool call that does not fit', () => {
     const p = (TOOLS.bean.find((t) => t.spec.function.name === 'zome_businesses')!.spec.function.parameters as any).properties.status
     expect(p.type).toEqual(['string', 'null'])
     expect(p.enum).toContain(null)
+  })
+})
+
+describe('a request too large for the model', () => {
+  it('is cut shorter and tried again instead of failing the run', async () => {
+    const net = fakeNet({ model: [{ content: 'Done.' }] })
+    const d = makeDeps(net)
+    const orig = d.fetch
+    const sizes: number[] = []
+    d.fetch = (async (u: any, i: any) => {
+      const b = i?.body ? JSON.parse(i.body) : null
+      if (String(u).endsWith('/chat/completions') && !String(b?.messages?.[0]?.content).startsWith('[[')) {
+        const size = JSON.stringify(b.messages).length
+        sizes.push(size)
+        if (b.messages.some((m: any) => m.role === 'tool' && m.content.length > 2500)) return new Response(JSON.stringify({ error: { message: 'Request too large for model on input tokens per minute (ITPM): Limit 7000, Requested 7025', code: 'request_too_large' } }), { status: 413 })
+      }
+      return orig(u, i)
+    }) as typeof fetch
+    const id = await startRun(d, 'zome', 'block', 'hi', 'ask')
+    // a long tool result already in the conversation
+    await sql(`update runs set messages = $2 where id = $1`, [id, JSON.stringify([{ role: 'system', content: 'You are Ledger.' }, { role: 'user', content: 'hi' }, { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'note', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'c1', content: 'x'.repeat(4000) }])])
+    expect(await execute(d, 'zome', id)).toBe('done')
+    expect(sizes.at(-1)!).toBeLessThan(sizes[0])
   })
 })
 

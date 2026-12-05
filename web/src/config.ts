@@ -26,6 +26,7 @@ export type Config = { model: string; instructions: string; connectors: Connecto
 const C = {
   email: { name: 'Email (usezome.com)', tint: '#4F6BFF', glyph: 'mail', logo: '/logos/resend.svg' },
   places: { name: 'OpenStreetMap', tint: '#21B46B', glyph: 'pin', logo: '/logos/openstreetmap.svg' },
+  web: { name: 'Web search', tint: '#3B5BDB', glyph: 'pin', logo: '/logos/web.svg' },
   partners: { name: 'Zome partners', tint: '#FF5FCB', glyph: 'z', logo: '/logos/zome.svg' },
   ledger: { name: 'Zome ledger', tint: '#1F1F23', glyph: 'z', logo: '/logos/zome.svg' },
   bachs: { name: 'Bachs', tint: '#3B5BDB', glyph: 'bank', logo: '/logos/bachs.svg' },
@@ -39,12 +40,12 @@ const C = {
 export const CONFIG: Record<Kind, Config> = {
   dome: {
     model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Weekdays at 08:30', dailyLimit: 40,
-    connectors: [C.places, C.email, C.partners],
+    connectors: [C.places, C.web, C.email, C.partners],
     skills: [{ name: 'Prospect research', icon: 'search' }, { name: 'Outbound email', icon: 'mail' }, { name: 'Follow-ups', icon: 'clock' }, { name: 'Lead list hygiene', icon: 'check' }],
   },
   bean: {
     model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Every day at 09:00', dailyLimit: 60,
-    connectors: [C.partners, C.email],
+    connectors: [C.partners, C.web, C.email],
     skills: [{ name: 'Verification triage', icon: 'check' }, { name: 'Onboarding nudges', icon: 'mail' }, { name: 'Daily ops brief', icon: 'file' }],
   },
   block: {
@@ -54,7 +55,7 @@ export const CONFIG: Record<Kind, Config> = {
   },
   capsule: {
     model: 'openai/gpt-oss-120b', instructions: '', approvals: true, schedule: 'Mondays at 10:00', dailyLimit: 10,
-    connectors: [C.x, C.linkedin, C.instagram, C.analytics],
+    connectors: [C.web, C.x, C.linkedin, C.instagram, C.analytics],
     skills: [{ name: 'Post writing', icon: 'file' }, { name: 'Ad monitor', icon: 'chart' }, { name: 'Funnel watch', icon: 'search' }],
   },
 }

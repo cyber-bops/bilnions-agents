@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { chat, think, listModels, bestOf, Busy, type Msg } from './groq'
+import { chat, think, listModels, bestOf, Busy, TooBig, type Msg } from './groq'
 import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
@@ -105,11 +105,18 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
 
 // Keep each request small (Groq's free tier allows a few thousand tokens a
 // minute): the two latest tool results stay whole, older ones are shortened.
-export function compact(msgs: Msg[]): Msg[] {
+// Groq's free plan takes about 7,000 tokens a request: older tool results are
+// cut short. `hard` is for when a request was still too big: everything but the
+// system prompt and the newest message is cut much shorter.
+export function compact(msgs: Msg[], hard = false): Msg[] {
   const toolIdx = msgs.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0)
-  const keep = new Set(toolIdx.slice(-2))
-  return msgs.map((m, i) => (m.role === 'tool' && !keep.has(i) && m.content.length > 600
-    ? { ...m, content: `${m.content.slice(0, 600)}\n[shortened; you already read this]` } : m))
+  const keep = new Set(toolIdx.slice(hard ? -1 : -2))
+  const cut = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}\n[shortened; you already read this]` : text)
+  return msgs.map((m, i) => {
+    if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 2000 : 5000) : (hard ? 250 : 600)) }
+    if (hard && i > 0 && i < msgs.length - 1 && (m.role === 'user' || m.role === 'assistant' || m.role === 'system') && typeof m.content === 'string') return { ...m, content: cut(m.content, 700) } as Msg
+    return m
+  })
 }
 
 async function strongest(d: Deps, fallback: string): Promise<string> {
@@ -196,11 +203,13 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     // out of turns: report progress honestly instead of failing
     if (run.turns >= MAX_TURNS) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
-      const sum = await chat(d, a.model, msgs, [], onText)
+      const sum = await chat(d, a.model, compact(msgs, true), [], onText)
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
+    // too big for every model: try once more, cut much shorter
     const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
+      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e })
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
