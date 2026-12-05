@@ -8,7 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 routes = [{ pattern = "agents.usezome.com/api/*", zone_name = "usezome.com" }]
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/2 * * * *"]
 
 [vars]
 ALLOWED_EMAILS = "bops@usezome.com"

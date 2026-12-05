@@ -4,7 +4,7 @@ import { startRun, execute, advance } from './runner'
 
 // Schedules are the presets the dashboard offers, read in Lagos time:
 //   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
-// The cron fires every 15 minutes; a schedule is due once its slot today has
+// The cron fires every 2 minutes; a schedule is due once its slot today has
 // passed, it has not run since that slot, and the slot is under an hour old
 // (so a missed hour is skipped rather than run late).
 

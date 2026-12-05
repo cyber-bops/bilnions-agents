@@ -97,7 +97,7 @@ and deployed). To revoke access, unset `ZOME_AGENTS_KEY_SHA256` on Fly.
 
 ## Schedules
 
-The Worker's cron runs every 15 minutes (Lagos time is UTC+1):
+The Worker's cron runs every 2 minutes (Lagos time is UTC+1):
 - each agent runs at its own time, if it has a standing task;
 - the daily briefing runs on weekdays at 07:30;
 - the weekly report runs on Mondays at 08:00.
