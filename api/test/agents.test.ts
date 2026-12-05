@@ -1179,6 +1179,30 @@ describe('clearing a failed run from the badge', () => {
   })
 })
 
+describe('speed', () => {
+  it('runs lookups asked for together at the same time, and keeps their order', async () => {
+    const net = fakeNet({ model: [
+      { calls: ['a', 'b', 'c'].map((x) => ({ name: 'read_website', args: { website: `${x}.example` } })) },
+      { content: 'Read all three.' },
+    ] })
+    const d = makeDeps(net, undefined, { TAVILY_API_KEY: undefined })
+    const orig = d.fetch
+    d.fetch = (async (u: any, i: any) => {
+      const url = String(u)
+      if (/\/\/[abc]\.example/.test(url)) {
+        await new Promise((r) => setTimeout(r, 300))
+        return new Response(`<html><title>${new URL(url).hostname} ${new URL(url).pathname}</title><body>${'Clinic '.repeat(40)}</body></html>`, { headers: { 'content-type': 'text/html' } })
+      }
+      return orig(u, i)
+    }) as typeof fetch
+    const t0 = Date.now()
+    await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Read three sites', 'ask'))
+    expect(Date.now() - t0).toBeLessThan(2000) // one after another would take about 4.5 s
+    const tools = chats(net).at(-1)!.body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[0]).toContain('a.example'); expect(tools[1]).toContain('b.example'); expect(tools[2]).toContain('c.example')
+  })
+})
+
 describe('a tool call that does not fit', () => {
   it('tells the model what was wrong and carries on', async () => {
     const net = fakeNet({ badCall: 1, model: [{ content: 'There are 12 businesses.' }] })

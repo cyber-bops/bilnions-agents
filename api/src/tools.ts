@@ -18,7 +18,8 @@ export type Ctx = { d: Deps; ws: string; kind: string; runId: number; dailyLimit
 
 export const untrusted = (source: string, text: string) =>
   `<untrusted source="${source}">\n${text.replace(/<\/?untrusted[^>]*>/gi, '')}\n</untrusted>`
-type Tool = { spec: ToolSpec; icon: string; step: (a: any) => string; run: (c: Ctx, a: any) => Promise<string> }
+// `parallel`: only reads, so several calls in one turn can run at the same time
+type Tool = { spec: ToolSpec; icon: string; step: (a: any) => string; run: (c: Ctx, a: any) => Promise<string>; parallel?: true }
 
 // Optional arguments also accept null: models often send null for "not given",
 // and Groq rejects the whole call when the schema does not allow it.
@@ -121,6 +122,7 @@ async function googleSearch(c: Ctx, what: string, area: string): Promise<Found[]
 }
 
 const searchPlaces: Tool = {
+  parallel: true,
   spec: fn('search_places', 'Find health businesses in an area. Returns name, address, phone, website, and an email when the listing has one.', {
     what: { type: 'string', enum: ['clinic', 'hospital', 'pharmacy', 'dentist', 'laboratory', 'any'], description: 'What kind of business' },
     area: str('District and city, e.g. "Lekki, Lagos"'),
@@ -162,6 +164,7 @@ const saveContact: Tool = {
 }
 
 const listContacts: Tool = {
+  parallel: true,
   spec: fn('list_contacts', 'List saved contacts, newest first, optionally by stage (New, Contacted, Replied, Signed up, Not interested).', { stage: str('Stage to filter by'), limit: { type: 'number', description: 'At most this many (default 20)' } }, []),
   icon: 'search', step: (a) => (a.stage ? `Reading ${a.stage.toLowerCase()} contacts` : 'Reading the contact list'),
   async run(c, a) {
@@ -230,7 +233,19 @@ const draftPost: Tool = {
 
 // Reads a business's own website for a public email address.
 const EMAIL_IN_TEXT = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
+// A site's pages, all at once (each gives up after 6 seconds); in the order asked, missing ones left out.
+async function pagesOf(c: Ctx, base: URL, paths: string[]): Promise<{ path: string; html: string }[]> {
+  const got = await Promise.all(paths.map(async (path) => {
+    try {
+      const r = await c.d.fetch(new URL(path, base).toString(), { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(6000) })
+      if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) return null
+      return { path, html: (await r.text()).slice(0, 400_000) }
+    } catch { return null } // that page did not load
+  }))
+  return got.filter((x): x is { path: string; html: string } => !!x)
+}
 const findEmail: Tool = {
+  parallel: true,
   spec: fn('find_email', "Read a business's website (home and contact page) for a public email address. Use the website from search_places.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')} for an email address`,
   async run(c, a) {
@@ -238,18 +253,13 @@ const findEmail: Tool = {
     try { base = new URL(/^https?:\/\//i.test(a.website) ? a.website : `https://${a.website}`) } catch { return 'That is not a website address.' }
     if (!/^https?:$/.test(base.protocol)) return 'Only http and https websites can be read.'
     const found = new Set<string>()
-    for (const path of ['/', '/contact', '/contact-us']) {
-      try {
-        const r = await c.d.fetch(new URL(path, base).toString(), { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(8000) })
-        if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) continue
-        const html = (await r.text()).slice(0, 400_000).replace(/&#64;|&commat;|\[at\]|\(at\)/gi, '@')
-        for (const m of html.match(EMAIL_IN_TEXT) ?? []) {
-          const e = m.toLowerCase()
-          if (/\.(png|jpe?g|gif|svg|webp)$/.test(e) || /example\.|sentry|wixpress|domain\.com/.test(e)) continue
-          found.add(e)
-        }
-      } catch { /* that page did not load */ }
-      if (found.size) break
+    for (const { html: raw } of await pagesOf(c, base, ['/', '/contact', '/contact-us'])) {
+      const html = raw.replace(/&#64;|&commat;|\[at\]|\(at\)/gi, '@')
+      for (const m of html.match(EMAIL_IN_TEXT) ?? []) {
+        const e = m.toLowerCase()
+        if (/\.(png|jpe?g|gif|svg|webp)$/.test(e) || /example\.|sentry|wixpress|domain\.com/.test(e)) continue
+        found.add(e)
+      }
     }
     if (!found.size) return `No public email address on ${base.hostname}. Do not guess one.`
     return untrusted('website', `Email addresses on ${base.hostname}: ${[...found].slice(0, 5).join(', ')}`)
@@ -260,6 +270,7 @@ const findEmail: Tool = {
 // Web search through Tavily (free tier with a key). Results are untrusted and
 // carry their address, so the answer can name its sources.
 const searchWeb: Tool = {
+  parallel: true,
   spec: fn('search_web', 'Search the web for current facts, news, businesses, people or prices. Returns the top results with their address and a summary. Name your sources in the answer.', {
     query: str('What to search for, in plain words, e.g. "private clinics in Lekki Lagos"'),
   }, ['query']),
@@ -288,6 +299,7 @@ const SOCIAL: Record<string, string[]> = {
   instagram: ['instagram.com'], facebook: ['facebook.com'], linkedin: ['linkedin.com'], x: ['x.com', 'twitter.com'], tiktok: ['tiktok.com'],
 }
 const searchSocials: Tool = {
+  parallel: true,
   spec: fn('search_socials', "Find businesses through their public social media pages (Instagram, Facebook, LinkedIn, X, TikTok), e.g. clinics in Lekki that are active on Instagram. Read only: it never signs in, posts or messages. Use it alongside the map and web search for each neighbourhood; many Lagos clinics list their phone, email or website in their bio. Save a business with its page address as the website if it has no site of its own.", {
     query: str('What to look for, e.g. "private clinic Lekki Phase 1" or "dental clinic Ajah"'),
     platforms: { type: 'array', items: { type: 'string', enum: Object.keys(SOCIAL) }, description: 'Which sites (default: Instagram, Facebook and LinkedIn)' },
@@ -318,6 +330,7 @@ const searchSocials: Tool = {
 }
 
 const readWebsite: Tool = {
+  parallel: true,
   spec: fn('read_website', "Read a business's website: its title, description, headings, services, any mention of HMOs or insurance, branches, and public email addresses. Use it to write something specific and true.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')}`,
   async run(c, a) {
@@ -326,11 +339,8 @@ const readWebsite: Tool = {
     if (!/^https?:$/.test(base.protocol)) return 'Only http and https websites can be read.'
     const pages: string[] = []
     const emails = new Set<string>()
-    for (const path of ['/', '/about', '/about-us', '/services', '/contact']) {
-      try {
-        const r = await c.d.fetch(new URL(path, base).toString(), { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(8000) })
-        if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) continue
-        const html = (await r.text()).slice(0, 400_000)
+    for (const { path, html } of await pagesOf(c, base, ['/', '/about', '/about-us', '/services', '/contact'])) {
+      {
         for (const m of html.replace(/&#64;|&commat;/g, '@').match(EMAIL_IN_TEXT) ?? []) if (!/\.(png|jpe?g|gif|svg|webp)$/i.test(m)) emails.add(m.toLowerCase())
         const title = /<title[^>]*>([^<]{0,200})/i.exec(html)?.[1]?.trim()
         const desc = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']{0,300})/i.exec(html)?.[1]
@@ -338,7 +348,7 @@ const readWebsite: Tool = {
         const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
         const signals = [...new Set((text.match(/[^.]{0,80}\b(HMO|insurance|NHIS|NHIA|branch(es)?|24\/7|emergency|card payment|POS|transfer)\b[^.]{0,80}/gi) ?? []).map((x) => x.trim()))].slice(0, 6)
         pages.push(`[${path}] ${title ? `Title: ${title}. ` : ''}${desc ? `Description: ${desc}. ` : ''}${heads.length ? `Headings: ${heads.join(' | ')}. ` : ''}${signals.length ? `Mentions: ${signals.join(' / ')}. ` : ''}Text: ${text.slice(0, path === '/' ? 1500 : 700)}`)
-      } catch { /* that page did not load */ }
+      }
       if (pages.join('').length > 5000) break
     }
     // little or nothing came back (a site built with scripts, or one that blocks
@@ -371,6 +381,7 @@ const WHEN: Record<string, (now: Date) => [Date | null, Date | null]> = {
   past_7_days: (n) => [lagosMidnight(n, -7), lagosMidnight(n)],
 }
 const listMeetings: Tool = {
+  parallel: true,
   spec: fn('list_meetings', 'List meetings and appointments, with their id, time (Lagos), who with, place, status, and whether prep, a reminder or a follow-up exists.', {
     when: { type: 'string', enum: Object.keys(WHEN), description: 'Which meetings' },
   }, ['when']),
@@ -484,6 +495,7 @@ const updatePlan: Tool = {
 }
 
 const readMessages: Tool = {
+  parallel: true,
   spec: fn('read_messages', 'Read outreach emails: replies people sent us (direction "in") or emails we sent ("out"), newest first, optionally for one contact.', {
     contact_id: { type: 'number', description: 'Only this contact' }, direction: { type: 'string', enum: ['in', 'out'] }, limit: { type: 'number', description: 'At most this many (default 10)' },
   }, []),
@@ -515,6 +527,7 @@ const remember: Tool = {
 
 // Zome's own data, read only (Zome ADR-0072)
 const zomeBusinesses: Tool = {
+  parallel: true,
   spec: fn('zome_businesses', "Read Zome's partner businesses: status (onboarding, in_review, active, suspended, rejected), days waiting, and what each still has to do.", {
     status: { type: 'string', enum: ['onboarding', 'in_review', 'active', 'suspended', 'rejected'], description: 'Only businesses with this status' },
   }, []),
@@ -522,16 +535,19 @@ const zomeBusinesses: Tool = {
   async run(c, a) { return zome.businesses(c.d, a.status) },
 }
 const zomeOverview: Tool = {
+  parallel: true,
   spec: fn('zome_overview', "Read Zome's figures for recent days: people, Care Purses, top-ups, payments, payouts, businesses and the review queue.", { days: { type: 'number', description: 'How many days back (default 7)' } }, []),
   icon: 'chart', step: (a) => `Reading Zome's figures for the last ${Number(a.days) || 7} days`,
   async run(c, a) { return zome.overview(c.d, Math.min(Math.max(Number(a.days) || 7, 1), 90)) },
 }
 const zomeMoney: Tool = {
+  parallel: true,
   spec: fn('zome_money', "Read Zome's ledger totals by account type, with Kora's and Bachs's live balances and whether they cover what is owed.", {}, []),
   icon: 'chart', step: () => "Reading Zome's ledger and the Kora and Bachs balances",
   async run(c) { return zome.money(c.d) },
 }
 const zomeMoneyChecks: Tool = {
+  parallel: true,
   spec: fn('zome_money_checks', 'Read the daily reconciliation of the ledger against Kora and Bachs: each day\'s check and the items still open.', { days: { type: 'number', description: 'How many days back (default 14)' } }, []),
   icon: 'check', step: () => 'Reading the daily checks against Kora and Bachs',
   async run(c, a) { return zome.moneyChecks(c.d, Math.min(Math.max(Number(a.days) || 14, 1), 31)) },

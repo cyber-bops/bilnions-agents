@@ -32,6 +32,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     'Nothing you draft is sent until the person approves it. Write emails short, warm and specific, in plain English.',
     'When the person tells you a lasting preference or decision, or you learn something that will matter in later runs, use the remember tool.',
     "Do not offer to do something you can do: do it. Drafts wait for the person's approval anyway, so never end with \"let me know if you'd like me to draft…\" when you could draft it now. If you are asked to email or recommend something to the team and you have draft_team_email, use it.",
+    'Work fast: when you need several lookups that do not depend on each other (searching three neighbourhoods, reading five websites), ask for them all in one turn; they run at the same time.',
     'How to work: follow your plan and mark each step with update_plan as you go. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
     [
       'How to write your answer: the person is running a business, not reading code. Write like a sharp colleague giving an update.',
@@ -262,21 +263,41 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     }
     if (!calls.length) return await wrapUp(d, ws, runId, a, ctx, msgs, (rep.message.content ?? '').trim() || 'I finished without writing an answer. Open the steps above to see what I did.', tin, tout, step)
 
-    for (const call of calls) {
-      const tool = tools.find((t) => t.spec.function.name === call.function.name)
+    // Lookups asked for together run at the same time; anything that changes
+    // something (saving, drafting) runs on its own, in order. Results go back
+    // in the order the model asked.
+    const prepared = calls.map((call) => {
       let args: any = {}
       try { args = JSON.parse(call.function.arguments || '{}') } catch { /* the model sent bad JSON */ }
+      return { call, args, tool: tools.find((t) => t.spec.function.name === call.function.name) }
+    })
+    const outs: string[] = new Array(prepared.length)
+    const runOne = async (i: number) => {
+      const { call, args, tool } = prepared[i]
       let out: string
       if (!tool) out = `There is no tool called ${call.function.name}.`
-      else {
-        await step(tool.icon, tool.step(args))
-        try { out = await tool.run(ctx, args) } catch (e) { out = `The tool failed: ${(e as Error).message}` }
-      }
+      else { try { out = await tool.run(ctx, args) } catch (e) { out = `The tool failed: ${(e as Error).message}` } }
       out = out.slice(0, 8000)
       if (/^The tool failed|refused|did not load|No places found|Nothing found/i.test(out)) out += '\n(Try another way before giving up: a different area, page or source.)'
+      outs[i] = out
+      // what a lookup found can be used by the saves after it
       ctx.seen += '\n' + out
-      msgs.push({ role: 'tool', tool_call_id: call.id, content: out })
     }
+    for (let i = 0; i < prepared.length;) {
+      let j = i
+      while (j < prepared.length && prepared[j].tool?.parallel) j++
+      if (j > i) {
+        for (let k = i; k < j; k++) await step(prepared[k].tool!.icon, prepared[k].tool!.step(prepared[k].args))
+        await Promise.all(Array.from({ length: j - i }, (_, k) => runOne(i + k)))
+        i = j
+      } else {
+        const t = prepared[i].tool
+        if (t) await step(t.icon, t.step(prepared[i].args))
+        await runOne(i)
+        i++
+      }
+    }
+    prepared.forEach((p, i) => msgs.push({ role: 'tool', tool_call_id: p.call.id, content: outs[i] }))
     await d.sql(`update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3, tokens_in = $4, tokens_out = $5, lock_until = null, touched_at = $6 where id = $1 and status = 'running'`,
       [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null])
     return 'running'
