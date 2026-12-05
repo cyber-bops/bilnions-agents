@@ -2,12 +2,11 @@ import PostalMime from 'postal-mime'
 import type { Deps } from './env'
 
 // A reply to an outreach email arrives at replies+<message id>@REPLY_DOMAIN.
-// It is stored against the thread, the contact moves to Replied, and a "stop"
-// puts the sender on the do-not-contact list for good.
+// It is stored against the thread and the contact moves to Replied. A reply is
+// a normal email: nothing in it is read as a command (the owner's choice, 5 Dec
+// 2026); the person decides what happens next, e.g. sets the stage to Not interested.
 
-const STOP_RE = /^\s*(stop|unsubscribe|remove me|please remove me|take me off)\b/i
-
-export type Inbound = { kind: 'reply' | 'stop' | 'unknown'; messageId?: number }
+export type Inbound = { kind: 'reply' | 'unknown'; messageId?: number }
 
 export function threadId(to: string): number | null {
   const m = /^replies\+(\d+)@/i.exec(to.trim())
@@ -46,16 +45,10 @@ export async function file(d: Deps, ws: string, mail: { to: string; from: string
      values ($1, 'outreach', 'in', $2, $3, $4, $5, $6, $7) returning id`,
     [ws, orig?.contact_id ?? null, orig?.id ?? null, from, to, subject.slice(0, 300), text.slice(0, 20000) || '(empty)'])
 
-  // "stop" in the subject (the unsubscribe link) or as the first words of the reply
-  const stop = STOP_RE.test(text) || /^\s*(re:\s*)?stop\s*$/i.test(subject)
-  if (stop && from) {
-    await d.sql(`insert into do_not_contact (workspace_id, email, reason) values ($1, $2, 'Replied stop') on conflict do nothing`, [ws, from])
-    await d.sql(`update approvals set status = 'declined', error = 'Asked not to be contacted' where workspace_id = $1 and status = 'pending' and type = 'email' and lower(payload->>'to') = $2`, [ws, from])
-  }
   if (orig?.contact_id) {
-    // a reply never undoes a sign-up; a stop always wins
-    await d.sql(`update contacts set stage = case when stage = 'Signed up' and $3 = 'Replied' then stage else $3 end, last_touch_at = $4 where workspace_id = $1 and id = $2`,
-      [ws, orig.contact_id, stop ? 'Not interested' : 'Replied', d.now()])
+    // a reply never undoes a sign-up or a "not interested" the person set
+    await d.sql(`update contacts set stage = case when stage in ('Signed up', 'Not interested') then stage else 'Replied' end, last_touch_at = $3 where workspace_id = $1 and id = $2`,
+      [ws, orig.contact_id, d.now()])
   }
-  return { kind: stop ? 'stop' : orig ? 'reply' : 'unknown', messageId: m.id }
+  return { kind: orig ? 'reply' : 'unknown', messageId: m.id }
 }

@@ -386,14 +386,14 @@ describe('replies', () => {
     expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
   })
 
-  it('puts a "stop" reply on the do-not-contact list and cancels pending drafts', async () => {
+  it('treats a reply that says "stop" as a normal reply', async () => {
     const ct = await sentTo('no@reply.example')
     await sql(`insert into approvals (workspace_id, kind, type, title, payload) values ('zome', 'dome', 'email', 't', $1)`, [JSON.stringify({ contact_id: ct, to: 'no@reply.example', subject: 's', body: 'b' })])
     const r = await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('no@reply.example', 'Re: Hello', 'STOP please'))
-    expect(r.kind).toBe('stop')
-    expect(await sql(`select * from do_not_contact where email = 'no@reply.example'`)).toHaveLength(1)
-    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Not interested')
-    expect((await sql<any>('select status from approvals'))[0].status).toBe('declined')
+    expect(r.kind).toBe('reply')
+    expect(await sql(`select * from do_not_contact where email = 'no@reply.example'`)).toHaveLength(0)
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+    expect((await sql<any>('select status from approvals'))[0].status).toBe('pending')
   })
 
   it('keeps a contact signed up when they reply again', async () => {
