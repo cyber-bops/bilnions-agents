@@ -942,6 +942,24 @@ describe('web search and attached files', () => {
   })
 })
 
+describe('editing a contact', () => {
+  it('adds an email by hand, which agents may then write to', async () => {
+    const net = fakeNet({}), d = makeDeps(net), c = await signIn(d, net)
+    const a = (await c.req('POST', '/api/contacts', { business: 'Diamed Centre', area: 'Lekki, Lagos' })).body
+    const b = (await c.req('POST', '/api/contacts', { business: 'Careone Clinics', email: 'info@careone.example' })).body
+    const r = await c.req('PATCH', `/api/contacts/${a.id}`, { email: 'Hello@Diamed.example', website: 'diamed.example', phone: '+234 800 000 0000' })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ email: 'hello@diamed.example', website: 'diamed.example', phone: '+234 800 000 0000', business: 'Diamed Centre' })
+    expect((await sql<any>('select email_source from contacts where id = $1', [a.id]))[0].email_source).toBe('person')
+    expect((await c.req('PATCH', `/api/contacts/${a.id}`, { email: 'not an email' })).status).toBe(400)
+    expect((await c.req('PATCH', `/api/contacts/${a.id}`, { email: 'info@careone.example' })).status).toBe(409)
+    expect((await c.req('PATCH', `/api/contacts/${a.id}`, { business: '' })).status).toBe(400)
+    // clearing a field
+    expect((await c.req('PATCH', `/api/contacts/${a.id}`, { phone: '' })).body.phone).toBeNull()
+    expect((await c.req('PATCH', `/api/contacts/${b.id}`, { business: 'Careone Clinic Lekki' })).body.email).toBe('info@careone.example')
+  })
+})
+
 describe('learning from edits, and branded emails', () => {
   const setup = async (learn: unknown) => {
     const net = fakeNet({ learn, model: [{ calls: [{ name: 'draft_team_email', args: { subject: 'Kora is short', body: 'Hello team,\n\nI hope this email finds you well. Kora is ₦300 short today and I recommend that we move ₦300 from Bachs.\n\nBest regards,\nLedger' } }] }, { content: 'Drafted.' }] })

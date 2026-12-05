@@ -310,13 +310,35 @@ export function makeApi(w: Wiring) {
     for (const r of rows.slice(0, 5000)) if (await insertContact(c.get('d'), ws(c), r, 'import')) added++
     return c.json({ added, skipped: rows.length - added })
   })
+  // Edit a contact. An email the person types in is theirs to vouch for
+  // (email_source 'person'), so agents may write to it.
   app.patch('/contacts/:id', async (c) => {
-    const b = await c.req.json().catch(() => ({}))
+    const d = c.get('d'), b = await c.req.json().catch(() => ({}))
     if (b.stage !== undefined && !STAGES.includes(b.stage)) return c.json({ error: 'Unknown stage.' }, 400)
-    const [row] = await c.get('d').sql(
-      `update contacts set stage = coalesce($3, stage), name = coalesce($4, name), phone = coalesce($5, phone), area = coalesce($6, area)
-        where workspace_id = $1 and id = $2 returning id, stage`,
-      [ws(c), Number(c.req.param('id')), b.stage ?? null, b.name ?? null, b.phone ?? null, b.area ?? null])
+    const text = (v: unknown, n: number) => (v === undefined ? undefined : String(v ?? '').trim().slice(0, n))
+    const business = text(b.business, 200), name = text(b.name, 120), phone = text(b.phone, 40), area = text(b.area, 120), website = text(b.website, 300)
+    if (business !== undefined && !business) return c.json({ error: 'A contact needs a business name.' }, 400)
+    let email = text(b.email, 254)?.toLowerCase()
+    if (email && !EMAIL_RE.test(email)) return c.json({ error: 'That email address does not look right.' }, 400)
+    const id = Number(c.req.param('id'))
+    if (email) {
+      const [taken] = await d.sql<{ business: string }>(`select business from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [ws(c), email, id])
+      if (taken) return c.json({ error: `${email} is already saved for ${taken.business}.` }, 409)
+    }
+    // undefined: leave as it is; '' : clear it
+    const set = (v: string | undefined) => (v === undefined ? null : v === '' ? '' : v)
+    const [row] = await d.sql(
+      `update contacts set
+         stage = coalesce($3, stage), business = coalesce($4, business),
+         name = case when $5::text is null then name else nullif($5, '') end,
+         phone = case when $6::text is null then phone else nullif($6, '') end,
+         area = case when $7::text is null then area else nullif($7, '') end,
+         website = case when $8::text is null then website else nullif($8, '') end,
+         email = case when $9::text is null then email else nullif($9, '') end,
+         email_source = case when $9::text is null then email_source when $9 = '' then null when lower(coalesce(email, '')) = $9 then email_source else 'person' end
+        where workspace_id = $1 and id = $2
+        returning id, name, business, email, phone, area, website, stage, source, last_touch_at, created_at`,
+      [ws(c), id, b.stage ?? null, business ?? null, set(name), set(phone), set(area), set(website), set(email)])
     return row ? c.json(row) : c.json({ error: 'No such contact.' }, 404)
   })
 

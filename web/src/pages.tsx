@@ -394,17 +394,39 @@ function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Con
   const [stage, setStage] = useState(c.stage)
   const [opened, setOpened] = useState<number | null>(null)
   const [writing, setWriting] = useState(false)
-  useEffect(() => { setStage(c.stage); setOpened(null); setWriting(false) }, [c.id, c.stage])
+  // editing the details (business, email, phone, area, website)
+  const [editing, setEditing] = useState<null | 'all' | 'email'>(null)
+  const blank = () => ({ business: c.business, email: c.email ?? '', phone: c.phone ?? '', area: c.area ?? '', website: c.website ?? '' })
+  const [form, setForm] = useState(blank)
+  const [saving, setSaving] = useState(false)
+  const [formErr, setFormErr] = useState<string | null>(null)
+  useEffect(() => { setStage(c.stage); setOpened(null); setWriting(false); setEditing(null); setFormErr(null) }, [c.id, c.stage])
+  const startEdit = (what: 'all' | 'email') => { setForm(blank()); setFormErr(null); setEditing(what) }
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setSaving(true); setFormErr(null)
+    const was = blank(), changed = Object.fromEntries(Object.entries(form).filter(([k, v]) => v.trim() !== (was as any)[k]).map(([k, v]) => [k, v.trim()]))
+    try {
+      if (Object.keys(changed).length) { await api(`/contacts/${c.id}`, { method: 'PATCH', body: changed }); toast(changed.email ? `Saved ${changed.email}` : 'Saved'); onChange() }
+      setEditing(null)
+    } catch (x) { setFormErr((x as Error).message) }
+    setSaving(false)
+  }
+  const field = (k: keyof ReturnType<typeof blank>, label: string, type = 'text', ph = '') => (
+    <label className="field"><span>{label}</span>
+      <input type={type} value={form[k]} placeholder={ph} autoFocus={editing === 'email' ? k === 'email' : k === 'business'} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+    </label>
+  )
+  const site = (w: string) => (/^https?:\/\//i.test(w) ? w : `https://${w}`)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { if (editing) setEditing(null); else onClose() }
       else if (!typing && (e.key === 'ArrowUp' || e.key === 'k')) { e.preventDefault(); onStep(-1) }
       else if (!typing && (e.key === 'ArrowDown' || e.key === 'j')) { e.preventDefault(); onStep(1) }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [onClose, onStep])
+  }, [onClose, onStep, editing])
   const setTo = async (s: string) => {
     setStage(s)
     try { await api(`/contacts/${c.id}`, { method: 'PATCH', body: { stage: s } }); toast(`${c.business}: ${s}`); onChange() } catch (e) { toast((e as Error).message, 'err'); setStage(c.stage) }
@@ -438,7 +460,8 @@ function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Con
         <div className="sheet-actions">
           {c.email && stage !== 'Not interested' && <button className="btn" onClick={() => setWriting(true)}><Icon name="mail" />{last ? 'Reply' : 'Write email'}</button>}
           {c.email && <button className="btn" onClick={copy}><Icon name="file" />Copy email</button>}
-          {c.website && <a className="btn" href={c.website} target="_blank" rel="noreferrer"><Icon name="arrow" />Website</a>}
+          {c.website && <a className="btn" href={site(c.website)} target="_blank" rel="noreferrer"><Icon name="arrow" />Website</a>}
+          {!editing && <button className="btn" onClick={() => startEdit('all')}><Icon name="edit" />Edit</button>}
         </div>
 
         {writing && c.email && (
@@ -466,14 +489,28 @@ function ContactPanel({ c, onClose, onChange, onStep, canUp, canDown }: { c: Con
           )}
         </section>
 
+        {editing ? (
+          <form className="contact-form" onSubmit={save}>
+            {editing === 'all' && field('business', 'Business')}
+            {field('email', 'Email', 'email', 'name@clinic.com')}
+            {editing === 'all' && <>{field('phone', 'Phone', 'tel', '+234…')}{field('area', 'Area', 'text', 'Lekki, Lagos')}{field('website', 'Website', 'text', 'clinic.com')}</>}
+            {formErr && <p className="err" role="alert">{formErr}</p>}
+            <p className="note">An email you add here is yours to vouch for: agents can draft to it, and you still approve every email.</p>
+            <div className="row-actions">
+              <button className="btn primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+              <button type="button" className="btn ghost" onClick={() => setEditing(null)}>Cancel</button>
+            </div>
+          </form>
+        ) : (
         <dl className="kv">
-          <dt>Email</dt><dd>{c.email ?? <span className="mute">None found</span>}</dd>
+          <dt>Email</dt><dd>{c.email ?? <button className="link-btn" onClick={() => startEdit('email')}><Icon name="plus" />Add email</button>}</dd>
           <dt>Area</dt><dd>{c.area ?? <span className="mute">—</span>}</dd>
           {c.phone && <><dt>Phone</dt><dd>{c.phone}</dd></>}
           {c.website && <><dt>Website</dt><dd className="ell">{c.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}</dd></>}
           <dt>Found by</dt><dd>{by}</dd>
           <dt>Last touch</dt><dd>{ago(c.last_touch_at)}</dd>
         </dl>
+        )}
 
         {lastIn && (
           <div className="sheet-card">

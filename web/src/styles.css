@@ -976,3 +976,12 @@ button.tline-row:hover { background: var(--wash); }
 .caret-blink { display: inline-block; width: 7px; height: 15px; margin-left: 3px; vertical-align: -2px; border-radius: 2px; background: var(--ink); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .run-foot .foot-continue { margin-left: auto; }
+
+/* editing a contact */
+.contact-form { display: grid; gap: 12px; padding: 14px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule); }
+.contact-form .field > span { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.contact-form .note { margin: 0; }
+.contact-form .err { margin: 0; }
+.link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; font: inherit; font-size: 13.5px; font-weight: 500; color: var(--accent); }
+.link-btn .ic { width: 14px; height: 14px; }
+.link-btn:hover { text-decoration: underline; }
