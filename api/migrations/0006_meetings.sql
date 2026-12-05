@@ -36,3 +36,16 @@ select 'zome', 'clock', 'Meetings', $$How to keep meetings straight.
 - Reminders: two or three lines, sent the day before. The time, the place or link, and one line on what you will cover. No pressure.
 - Follow-ups: thank them, recap the one or two things agreed, and the next step with a date. Under 90 words.$$
 where not exists (select 1 from skills where workspace_id = 'zome' and kind = 'clock' and name = 'Meetings');
+
+-- Scout: a method for covering a whole district, and a target for its runs.
+insert into skills (workspace_id, kind, name, instructions)
+select 'zome', 'dome', 'Covering an area', $$How to find every private clinic in a district, not just the first few.
+- Split the district into its neighbourhoods and search each one. Lekki, for example: Lekki Phase 1, Oniru, Ikate, Elegushi, Chevron, Osapa London, Agungi, Idado, Ikota, VGC, Ajah, Sangotedo, Lekki Gardens. Ikeja: GRA, Allen, Opebi, Alausa, Oregun. Do the same for any other district.
+- Use both sources for each: the map search, and the web search with varied words ("private hospital", "clinic", "medical centre", "dental clinic", "diagnostic centre", "eye clinic", "maternity", "specialist hospital"), plus directory pages that list many clinics at once (search for "list of hospitals in Lekki").
+- Save every real private clinic you find, even without an email yet: its name, area, phone and website. An email can be added later by you or by the person.
+- Then read each saved clinic's website (or the page the web search found) for a public email.
+- Aim for 15 to 20 new clinics a run. Stop early only when the searches keep returning clinics you already have, and say which neighbourhoods are done and which are left, so the next run starts there.$$
+where not exists (select 1 from skills where workspace_id = 'zome' and kind = 'dome' and name = 'Covering an area');
+
+update agents set standing_task = 'Pick up where the last run stopped: take the next Lagos neighbourhoods not yet covered (start with Lekki, then Ikoyi and Victoria Island, then Ikeja and Surulere), find 15 to 20 private clinics, hospitals, dentists, pharmacies and labs that are not yet contacts, save them, find their public emails, and draft a short first email to each one with an email.'
+ where workspace_id = 'zome' and kind = 'dome' and standing_task like 'Find private clinics, hospitals and pharmacies in Lagos that are not yet contacts%';

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { fresh, pool, sql, fakeNet, makeDeps, client, signIn, chats } from './helpers'
-import { startRun, execute, advance, compact } from '../src/runner'
+import { startRun, execute, advance, compact, MAX_TURNS } from '../src/runner'
 import { TOOLS } from '../src/tools'
 import { receive } from '../src/inbound'
 import { isDue, parseSchedule, runDueAgents, resumeRuns } from '../src/schedule'
@@ -104,7 +104,7 @@ describe('a run', () => {
   })
 
   it('reports progress instead of failing when it runs out of turns', async () => {
-    const net = fakeNet({ model: [...Array.from({ length: 12 }, () => ({ calls: [{ name: 'note', args: { text: 'thinking' } }] })), { content: 'Did half. **Next:** finish the rest.' }] })
+    const net = fakeNet({ model: [...Array.from({ length: MAX_TURNS }, () => ({ calls: [{ name: 'note', args: { text: 'thinking' } }] })), { content: 'Did half. **Next:** finish the rest.' }] })
     const d = makeDeps(net)
     const id = await startRun(d, 'zome', 'block', 'reconcile', 'ask')
     await execute(d, 'zome', id)
@@ -739,7 +739,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Prospecting', 'all:Natural writing'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Prospecting', 'all:Natural writing'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)

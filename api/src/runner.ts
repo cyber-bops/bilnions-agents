@@ -11,7 +11,7 @@ import { decide } from './approvals'
 // turn starts. A turn is short, so no request runs long enough to be cut off,
 // and the browser (or the cron, if the browser goes away) asks for the next.
 
-export const MAX_TURNS = 12
+export const MAX_TURNS = 20
 const LOCK_SEC = 90
 const HISTORY_RUNS = 6
 

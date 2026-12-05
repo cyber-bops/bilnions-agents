@@ -78,7 +78,7 @@ async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | 
   const [south, north, west, east] = box4
   const kinds = (KINDS[what] ?? KINDS.any).join('|')
   const box = `${south},${west},${north},${east}`
-  const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 60;`
+  const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 120;`
   // the main Overpass server is often overloaded: try the public mirrors in turn
   // a server can also answer with a web page (busy, blocked) instead of data: that counts as down too
   type El = { type: string; id: number; tags?: Record<string, string> }
@@ -104,7 +104,7 @@ async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | 
     seen.add(t.name.toLowerCase())
     const address = [t['addr:housenumber'], t['addr:street'], t['addr:suburb'] ?? t['addr:district'], t['addr:city']].filter(Boolean).join(', ') || undefined
     out.push({ place_id: id, name: t.name, address, phone: t.phone ?? t['contact:phone'], website: t.website ?? t['contact:website'] ?? t.url, email: t.email ?? t['contact:email'] })
-    if (out.length >= 25) break
+    if (out.length >= 50) break
   }
   return out
 }
@@ -270,7 +270,7 @@ const searchWeb: Tool = {
     if (!query) return 'Say what to search for.'
     const r = await c.d.fetch('https://api.tavily.com/search', {
       method: 'POST', headers: { authorization: `Bearer ${c.d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ query, max_results: 6, search_depth: 'basic', country: 'nigeria' }),
+      body: JSON.stringify({ query, max_results: 10, search_depth: 'basic', country: 'nigeria' }),
     })
     if (!r.ok) return `Web search is not answering right now (${r.status}). Try another way.`
     const body = (await r.json().catch(() => ({}))) as { results?: { title?: string; url?: string; content?: string }[] }
