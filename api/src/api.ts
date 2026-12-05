@@ -5,6 +5,7 @@ import { COOKIE, SESSION_DAYS, requestCode, verifyCode, userFor, endSession, typ
 import { startRun, advance, stopRun, resumeRun, FOLLOW_ON, withFiles, FILE_MAX, MAX_TURNS } from './runner'
 import { streamSSE } from 'hono/streaming'
 import { learnFromEdit } from './learn'
+import { MEETING_STATUS, MEETING_COLS, parseLagos, lagosMidnight, meetingsBetween } from './meetings'
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
@@ -18,7 +19,7 @@ import { verifySvix, handleResendEvent } from './resend-inbound'
 
 export const MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']
 export const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
-const KINDS = ['dome', 'bean', 'block', 'capsule']
+const KINDS = ['dome', 'bean', 'block', 'capsule', 'clock']
 
 // `later` runs work after the response (waitUntil in the Worker; awaited in tests)
 export type Wiring = { deps: (env: Env) => Deps; later: (c: Context, p: Promise<unknown>) => void | Promise<void> }
@@ -110,7 +111,7 @@ export function makeApi(w: Wiring) {
   // agents
   app.get('/agents', async (c) => {
     const d = c.get('d')
-    const rows = await d.sql<Record<string, any>>(`select kind, name, role, about, model, instructions, standing_task, schedule, daily_limit, approvals, enabled, last_scheduled_at, monthly_budget from agents where workspace_id = $1 order by array_position(array['dome','bean','block','capsule'], kind)`, [ws(c)])
+    const rows = await d.sql<Record<string, any>>(`select kind, name, role, about, model, instructions, standing_task, schedule, daily_limit, approvals, enabled, last_scheduled_at, monthly_budget from agents where workspace_id = $1 order by array_position(array['dome','bean','block','capsule','clock'], kind)`, [ws(c)])
     for (const r of rows) r.used_this_month = await usedThisMonth(d, ws(c), r.kind)
     return c.json(rows)
   })
@@ -340,6 +341,48 @@ export function makeApi(w: Wiring) {
         returning id, name, business, email, phone, area, website, stage, source, last_touch_at, created_at`,
       [ws(c), id, b.stage ?? null, business ?? null, set(name), set(phone), set(area), set(website), set(email)])
     return row ? c.json(row) : c.json({ error: 'No such contact.' }, 404)
+  })
+
+  // meetings: ?from=&to= are ISO instants; with neither, from today on
+  app.get('/meetings', async (c) => {
+    const d = c.get('d'), q = (k: string) => { const v = c.req.query(k); const t = v ? new Date(v) : null; return t && !isNaN(+t) ? t : null }
+    const from = c.req.query('past') === '1' ? null : q('from') ?? lagosMidnight(d.now())
+    return c.json(await meetingsBetween(d, ws(c), from, q('to'), 500))
+  })
+  const meetingIn = async (d: Deps, w: string, b: any, partial: boolean): Promise<{ error: string } | Record<string, unknown>> => {
+    const out: Record<string, unknown> = {}
+    if (!partial || b.title !== undefined) { const t = String(b.title ?? '').trim(); if (!t) return { error: 'Give the meeting a title.' }; out.title = t.slice(0, 160) }
+    if (!partial || b.starts_at !== undefined) { const at = parseLagos(b.starts_at); if (!at) return { error: 'Pick a date and time.' }; out.starts_at = at }
+    if (b.minutes !== undefined) out.minutes = Math.min(Math.max(Number(b.minutes) || 30, 5), 600)
+    if (b.location !== undefined) out.location = String(b.location ?? '').trim().slice(0, 300) || null
+    if (b.notes !== undefined) out.notes = String(b.notes ?? '').slice(0, 2000)
+    if (b.status !== undefined) { if (!MEETING_STATUS.includes(b.status)) return { error: 'Unknown status.' }; out.status = b.status }
+    if (b.contact_id !== undefined) {
+      const id = b.contact_id ? Number(b.contact_id) : null
+      if (id) { const [ct] = await d.sql(`select 1 from contacts where workspace_id = $1 and id = $2`, [w, id]); if (!ct) return { error: 'No such contact.' } }
+      out.contact_id = id
+    }
+    return out
+  }
+  app.post('/meetings', async (c) => {
+    const d = c.get('d'), v = await meetingIn(d, ws(c), await c.req.json().catch(() => ({})), false)
+    if ('error' in v) return c.json(v, 400)
+    const cols = Object.keys(v)
+    const [row] = await d.sql<{ id: number }>(`insert into meetings (workspace_id, source, ${cols.join(', ')}) values ($1, 'person', ${cols.map((_, i) => `$${i + 2}`).join(', ')}) returning id`, [ws(c), ...cols.map((k) => v[k])])
+    const [m] = await d.sql(`select ${MEETING_COLS} from meetings m left join contacts c on c.id = m.contact_id where m.id = $1`, [row.id])
+    return c.json(m, 201)
+  })
+  app.patch('/meetings/:id', async (c) => {
+    const d = c.get('d'), v = await meetingIn(d, ws(c), await c.req.json().catch(() => ({})), true)
+    if ('error' in v) return c.json(v, 400)
+    const cols = Object.keys(v)
+    if (cols.length) await d.sql(`update meetings set ${cols.map((k, i) => `${k} = $${i + 3}`).join(', ')} where workspace_id = $1 and id = $2`, [ws(c), Number(c.req.param('id')), ...cols.map((k) => v[k])])
+    const [m] = await d.sql(`select ${MEETING_COLS} from meetings m left join contacts c on c.id = m.contact_id where m.workspace_id = $1 and m.id = $2`, [ws(c), Number(c.req.param('id'))])
+    return m ? c.json(m) : c.json({ error: 'No such meeting.' }, 404)
+  })
+  app.delete('/meetings/:id', async (c) => {
+    const r = await c.get('d').sql(`delete from meetings where workspace_id = $1 and id = $2 returning id`, [ws(c), Number(c.req.param('id'))])
+    return r.length ? c.json({ ok: true }) : c.json({ error: 'No such meeting.' }, 404)
   })
 
   // mail and briefings

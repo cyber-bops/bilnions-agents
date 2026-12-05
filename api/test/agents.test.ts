@@ -739,7 +739,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'dome:Cold email', 'dome:Prospecting', 'all:Natural writing'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Prospecting', 'all:Natural writing'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
@@ -939,6 +939,81 @@ describe('web search and attached files', () => {
     expect(JSON.stringify(msgs)).not.toContain('B Clinic')
     expect(JSON.stringify(msgs)).toContain('(attached: list.csv)')
     expect((await c.req('POST', '/api/agents/block/runs', { ask: 'x', files: [{ name: 'big.csv', text: 'a'.repeat(12_001) }] })).status).toBe(400)
+  })
+})
+
+describe('Tempo and meetings', () => {
+  const MON = new Date('2026-12-07T08:00:00Z') // Monday 7 Dec, 09:00 in Lagos
+
+  it('adds a meeting agreed in an email, in Lagos time, and refuses past, broken or repeated ones', async () => {
+    const net = fakeNet({ model: [
+      { calls: [
+        { name: 'add_meeting', args: { title: 'Intro call', starts_at: '2026-12-09 14:00', contact_id: 1, location: 'Google Meet', message_id: null } },
+        { name: 'add_meeting', args: { title: 'Intro call', starts_at: '2026-12-09 14:30', contact_id: 1 } },
+        { name: 'add_meeting', args: { title: 'Old', starts_at: '2026-12-01 10:00' } },
+        { name: 'add_meeting', args: { title: 'Bad', starts_at: 'Tuesday at 2' } },
+      ] },
+      { content: 'Added the call.' },
+    ] })
+    const d = makeDeps(net, () => MON)
+    await sql(`insert into contacts (id, workspace_id, business, email, source) values (1, 'zome', 'Cedarcare Hospital', 'admin@cedarcare.example', 'person')`)
+    await execute(d, 'zome', await startRun(d, 'zome', 'clock', 'Add the meeting Cedarcare agreed', 'ask'))
+    const tools = chats(net).at(-1)!.body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[0]).toBe('Added meeting #1: Wed 9 Dec, 14:00.')
+    expect(tools[1]).toContain('already on the list')
+    expect(tools[2]).toContain('in the past')
+    expect(tools[3]).toContain('not valid')
+    const [m] = await sql<any>('select starts_at, location, source from meetings')
+    expect(new Date(m.starts_at).toISOString()).toBe('2026-12-09T13:00:00.000Z') // 14:00 in Lagos
+    expect(m).toMatchObject({ location: 'Google Meet', source: 'agent:clock' })
+    // agents are told the date, so "Wednesday" can become a real day
+    expect(chats(net)[0].body.messages[0].content).toContain('Now: Monday, 7 December 2026, 09:00 in Lagos.')
+  })
+
+  it('drafts one reminder per meeting, only to a contact with an email', async () => {
+    const net = fakeNet({ model: [
+      { calls: [
+        { name: 'draft_meeting_email', args: { meeting_id: 1, type: 'reminder', subject: 'See you tomorrow', body: 'Hi, a reminder of our call tomorrow at 14:00.\n\nBops' } },
+        { name: 'draft_meeting_email', args: { meeting_id: 1, type: 'reminder', subject: 'Again', body: 'x' } },
+        { name: 'draft_meeting_email', args: { meeting_id: 2, type: 'reminder', subject: 'x', body: 'x' } },
+      ] },
+      { content: 'Drafted.' },
+    ] })
+    const d = makeDeps(net, () => MON)
+    await sql(`insert into contacts (id, workspace_id, business, email, source) values (1, 'zome', 'Cedarcare Hospital', 'admin@cedarcare.example', 'person')`)
+    await sql(`insert into meetings (workspace_id, contact_id, title, starts_at) values ('zome', 1, 'Intro call', '2026-12-08T13:00:00Z'), ('zome', null, 'Team sync', '2026-12-08T09:00:00Z')`)
+    await execute(d, 'zome', await startRun(d, 'zome', 'clock', 'Reminders for tomorrow', 'ask'))
+    const tools = chats(net).at(-1)!.body.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content)
+    expect(tools[0]).toContain('waiting for approval')
+    expect(tools[1]).toContain('already drafted')
+    expect(tools[2]).toContain('no contact with an email')
+    const [ap] = await sql<any>(`select title, payload from approvals where kind = 'clock'`)
+    expect(ap.title).toBe('Reminder to Cedarcare Hospital')
+    expect(ap.payload.meeting_id).toBe('1')
+  })
+
+  it('lets the person add, move, mark and delete meetings', async () => {
+    const net = fakeNet({}), d = makeDeps(net, () => MON), c = await signIn(d, net)
+    expect((await c.req('POST', '/api/meetings', { title: '', starts_at: '2026-12-10 10:00' })).status).toBe(400)
+    expect((await c.req('POST', '/api/meetings', { title: 'Demo', starts_at: 'soon' })).status).toBe(400)
+    const m = (await c.req('POST', '/api/meetings', { title: 'Demo at the clinic', starts_at: '2026-12-10 10:00', minutes: 45, location: 'Admiralty Way' })).body
+    expect(m).toMatchObject({ title: 'Demo at the clinic', minutes: 45, source: 'person', status: 'scheduled' })
+    expect((await c.req('GET', '/api/meetings')).body).toHaveLength(1)
+    const moved = (await c.req('PATCH', `/api/meetings/${m.id}`, { starts_at: '2026-12-11 15:30', status: 'done', notes: 'Went well' })).body
+    expect(new Date(moved.starts_at).toISOString()).toBe('2026-12-11T14:30:00.000Z')
+    expect(moved.status).toBe('done')
+    expect((await c.req('PATCH', `/api/meetings/${m.id}`, { status: 'maybe' })).status).toBe(400)
+    expect((await c.req('DELETE', `/api/meetings/${m.id}`)).status).toBe(200)
+    expect((await c.req('GET', '/api/meetings')).body).toHaveLength(0)
+  })
+
+  it('puts today and tomorrow in the daily briefing', async () => {
+    const net = fakeNet({}), d = makeDeps(net, () => MON)
+    await sql(`insert into meetings (workspace_id, title, starts_at, location, prep) values ('zome', 'Intro call', '2026-12-08T13:00:00Z', 'Google Meet', 'Who they are...'), ('zome', 'Next week', '2026-12-14T09:00:00Z', null, null)`)
+    const body = await writeBriefing(d, 'zome', 'daily')
+    expect(body).toContain('Meetings today and tomorrow')
+    expect(body).toContain('- Tue 8 Dec, 14:00: Intro call, Google Meet (prep notes ready)')
+    expect(body).not.toContain('Next week')
   })
 })
 

@@ -2,6 +2,7 @@ import type { Deps } from './env'
 import { lagos, LAGOS_OFFSET_MIN } from './util'
 import { isDue } from './schedule'
 import { send } from './mailer'
+import { meetingsBetween, fmtLagos } from './meetings'
 
 // Briefings are counted, not written by a model: what the agents did, what
 // is waiting on you, and who replied. Daily on weekdays at 07:30 (the
@@ -46,6 +47,14 @@ export async function writeBriefing(d: Deps, ws: string, kind: Kind): Promise<st
   lines.push(`- ${sent} ${sent === 1 ? 'email' : 'emails'} sent, ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}, ${added} new ${added === 1 ? 'contact' : 'contacts'}`)
   if (stops) lines.push(`- ${stops} asked not to be contacted again`)
   for (const r of replies.slice(0, 10)) lines.push(`- Reply from ${r.business ?? r.from_addr}: ${r.subject}`)
+  // the agenda: today and tomorrow (Tempo's morning list)
+  if (kind === 'daily') {
+    const agenda = await meetingsBetween(d, ws, end, new Date(end.getTime() + 2 * 86_400_000), 30)
+    const live = agenda.filter((m) => m.status === 'scheduled')
+    lines.push('', 'Meetings today and tomorrow')
+    if (!live.length) lines.push('- None')
+    for (const m of live) lines.push(`- ${fmtLagos(m.starts_at)}: ${m.title}${m.business ? ` with ${m.business}` : ''}${m.location ? `, ${m.location}` : ''}${m.prep ? ' (prep notes ready)' : ''}`)
+  }
   lines.push('', 'Waiting on you')
   lines.push(pending ? `- ${pending} ${pending === 1 ? 'draft needs' : 'drafts need'} your approval` : '- Nothing')
   if (failedSends) lines.push(`- ${failedSends} approved ${failedSends === 1 ? 'email' : 'emails'} failed to send`)

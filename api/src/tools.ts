@@ -1,4 +1,5 @@
 import type { Deps } from './env'
+import { MEETING_STATUS, parseLagos, fmtLagos, lagosMidnight, meetingsBetween, meetingLine } from './meetings'
 import type { ToolSpec } from './groq'
 import { EMAIL_RE, lagos, LAGOS_OFFSET_MIN } from './util'
 import * as zome from './zome'
@@ -324,6 +325,111 @@ const readWebsite: Tool = {
   },
 }
 
+// --- meetings (Tempo) -----------------------------------------------------
+const WHEN: Record<string, (now: Date) => [Date | null, Date | null]> = {
+  today: (n) => [lagosMidnight(n), lagosMidnight(n, 1)],
+  tomorrow: (n) => [lagosMidnight(n, 1), lagosMidnight(n, 2)],
+  next_7_days: (n) => [lagosMidnight(n), lagosMidnight(n, 8)],
+  upcoming: (n) => [lagosMidnight(n), null],
+  past_7_days: (n) => [lagosMidnight(n, -7), lagosMidnight(n)],
+}
+const listMeetings: Tool = {
+  spec: fn('list_meetings', 'List meetings and appointments, with their id, time (Lagos), who with, place, status, and whether prep, a reminder or a follow-up exists.', {
+    when: { type: 'string', enum: Object.keys(WHEN), description: 'Which meetings' },
+  }, ['when']),
+  icon: 'calendar', step: (a) => `Checking meetings: ${String(a.when ?? 'upcoming').replace(/_/g, ' ')}`,
+  async run(c, a) {
+    const [from, to] = (WHEN[a.when] ?? WHEN.upcoming)(c.d.now())
+    const rows = await meetingsBetween(c.d, c.ws, from, to, 60)
+    return rows.length ? rows.map(meetingLine).join('\n') : 'No meetings in that range.'
+  },
+}
+const addMeeting: Tool = {
+  spec: fn('add_meeting', 'Add a meeting or appointment that was actually agreed (a date and a time). Check list_meetings first so it is not added twice.', {
+    title: str('Short title, e.g. "Intro call" or "Demo at the clinic"'),
+    starts_at: str('Lagos time as YYYY-MM-DD HH:MM'),
+    minutes: { type: 'number', description: 'How long, in minutes (default 30)' },
+    contact_id: { type: 'number', description: 'The contact it is with, if any' },
+    location: str('Address or call link, if known'),
+    notes: str('Where it came from and anything agreed, in a line'),
+    message_id: { type: 'number', description: 'The email it was agreed in, if any' },
+  }, ['title', 'starts_at']),
+  icon: 'calendar', step: (a) => `Adding a meeting: ${String(a.title ?? '').slice(0, 60)}, ${String(a.starts_at ?? '')}`,
+  async run(c, a) {
+    const at = parseLagos(a.starts_at)
+    if (!at) return 'That time is not valid. Use Lagos time as YYYY-MM-DD HH:MM.'
+    if (at.getTime() < c.d.now().getTime() - 6 * 3600_000) return `${fmtLagos(at)} is in the past. Check the date (today is ${fmtLagos(c.d.now())}).`
+    const contactId = a.contact_id ? Number(a.contact_id) : null
+    if (contactId) {
+      const [ct] = await c.d.sql(`select 1 from contacts where workspace_id = $1 and id = $2`, [c.ws, contactId])
+      if (!ct) return 'No such contact.'
+    }
+    const [dup] = await c.d.sql<{ id: number }>(
+      `select id from meetings where workspace_id = $1 and status = 'scheduled' and abs(extract(epoch from starts_at - $2::timestamptz)) < 3600
+         and (contact_id is not distinct from $3 or lower(title) = lower($4)) limit 1`, [c.ws, at, contactId, String(a.title)])
+    if (dup) return `That looks like meeting #${dup.id}, already on the list.`
+    const minutes = Math.min(Math.max(Number(a.minutes) || 30, 5), 600)
+    const [m] = await c.d.sql<{ id: number }>(
+      `insert into meetings (workspace_id, contact_id, title, starts_at, minutes, location, notes, source, message_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+      [c.ws, contactId, String(a.title).slice(0, 160), at, minutes, a.location ? String(a.location).slice(0, 300) : null, String(a.notes ?? '').slice(0, 1000), `agent:${c.kind}`, a.message_id ? Number(a.message_id) : null])
+    return `Added meeting #${m.id}: ${fmtLagos(at)}.`
+  },
+}
+const updateMeeting: Tool = {
+  spec: fn('update_meeting', 'Change a meeting: move it, mark how it went (done, no_show, cancelled), or add notes.', {
+    id: { type: 'number', description: 'Meeting id' },
+    starts_at: str('New Lagos time as YYYY-MM-DD HH:MM'),
+    status: { type: 'string', enum: [...MEETING_STATUS] },
+    notes: str('Notes to add'),
+  }, ['id']),
+  icon: 'calendar', step: (a) => `Updating meeting #${a.id}${a.status ? `: ${String(a.status).replace('_', ' ')}` : ''}`,
+  async run(c, a) {
+    const at = a.starts_at ? parseLagos(a.starts_at) : null
+    if (a.starts_at && !at) return 'That time is not valid. Use Lagos time as YYYY-MM-DD HH:MM.'
+    if (a.status && !MEETING_STATUS.includes(a.status)) return 'Unknown status.'
+    const [m] = await c.d.sql<{ id: number }>(
+      `update meetings set starts_at = coalesce($3, starts_at), status = coalesce($4, status),
+         notes = case when $5::text is null then notes else trim(both from notes || E'\n' || $5) end
+        where workspace_id = $1 and id = $2 returning id`, [c.ws, Number(a.id), at, a.status ?? null, a.notes ? String(a.notes).slice(0, 1000) : null])
+    return m ? `Updated meeting #${m.id}.` : 'No such meeting.'
+  },
+}
+const savePrep: Tool = {
+  spec: fn('save_prep', 'Save prep notes for a meeting: a few short lines the person reads before it. Only facts from contacts, emails and websites.', {
+    meeting_id: { type: 'number', description: 'Meeting id' }, text: str('The prep notes, at most five short lines'),
+  }, ['meeting_id', 'text']),
+  icon: 'file', step: (a) => `Writing prep notes for meeting #${a.meeting_id}`,
+  async run(c, a) {
+    const [m] = await c.d.sql<{ id: number }>(`update meetings set prep = $3 where workspace_id = $1 and id = $2 returning id`, [c.ws, Number(a.meeting_id), String(a.text ?? '').trim().slice(0, 1500)])
+    return m ? 'Saved the prep notes.' : 'No such meeting.'
+  },
+}
+const draftMeetingEmail: Tool = {
+  spec: fn('draft_meeting_email', 'Draft a reminder (the day before) or a follow-up (after it) for a meeting with a contact. It waits for the person to approve it.', {
+    meeting_id: { type: 'number', description: 'Meeting id' },
+    type: { type: 'string', enum: ['reminder', 'follow_up'] },
+    subject: str('Subject line'), body: str('Plain-text body, signed by Bops'),
+  }, ['meeting_id', 'type', 'subject', 'body']),
+  icon: 'mail', step: (a) => `Drafting a ${a.type === 'follow_up' ? 'follow-up' : 'reminder'} for meeting #${a.meeting_id}`,
+  async run(c, a) {
+    const [m] = await c.d.sql<{ id: number; title: string; business: string | null; email: string | null; contact_id: number | null; reminder_approval_id: number | null; followup_approval_id: number | null }>(
+      `select m.id, m.title, c.business, c.email, m.contact_id, m.reminder_approval_id, m.followup_approval_id from meetings m left join contacts c on c.id = m.contact_id where m.workspace_id = $1 and m.id = $2`, [c.ws, Number(a.meeting_id)])
+    if (!m) return 'No such meeting.'
+    if (!m.contact_id || !m.email) return 'This meeting has no contact with an email address, so there is no one to write to.'
+    const follow = a.type === 'follow_up'
+    if (follow ? m.followup_approval_id : m.reminder_approval_id) return `A ${follow ? 'follow-up' : 'reminder'} for this meeting was already drafted.`
+    const [dnc] = await c.d.sql(`select 1 from do_not_contact where workspace_id = $1 and email = lower($2)`, [c.ws, m.email])
+    if (dnc) return `${m.business} asked not to be contacted. Do not write to them.`
+    if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
+    const subject = String(a.subject ?? '').slice(0, 200), body = String(a.body ?? '').slice(0, 5000)
+    const [ap] = await c.d.sql<{ id: number }>(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'email', $4, $5, $6, $7) returning id`,
+      [c.ws, c.runId, c.kind, `${follow ? 'Follow-up' : 'Reminder'} to ${m.business}`, `${m.email} · ${subject.slice(0, 120)}`, JSON.stringify({ contact_id: m.contact_id, to: m.email, subject, body, meeting_id: m.id }), c.d.now()])
+    await c.d.sql(`update meetings set ${follow ? 'followup_approval_id' : 'reminder_approval_id'} = $2 where id = $1`, [m.id, ap.id])
+    c.approvalsMade++
+    return `Drafted. The ${follow ? 'follow-up' : 'reminder'} to ${m.business} is waiting for approval.`
+  },
+}
+
 // The agent's own plan, ticked off as it goes (shown to the person).
 const updatePlan: Tool = {
   spec: fn('update_plan', 'Mark a step of your plan as doing, done or skipped, with a short note. Keep the person informed as you work.', {
@@ -406,6 +512,7 @@ export const TOOLS: Record<string, Tool[]> = {
   dome: [searchPlaces, searchWeb, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, updatePlan, remember, note],
   bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, updatePlan, remember, note],
   block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, updatePlan, remember, note],
+  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, updatePlan, remember, note],
   capsule: [draftPost, searchWeb, readWebsite, updatePlan, remember, note],
 }
 
