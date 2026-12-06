@@ -3,7 +3,11 @@ import { lagos, LAGOS_OFFSET_MIN } from './util'
 import { startRun, execute, advance } from './runner'
 import { recoverSending } from './approvals'
 import { cleanupExpired } from './retention'
-import { enqueue, claimJobs, completeJob, releaseJob, failJob, RUN_TURN, STALE_MS } from './queue'
+import { enqueue, claimJobs, completeJob, releaseJob, failJob, RUN_TURN } from './queue'
+import { cancelRunWork } from './cancel'
+import { recoveryConfig } from './recovery'
+import { resolveBudget } from './budget'
+import { recordEvent } from './events'
 
 // Schedules are the presets the dashboard offers, read in Lagos time:
 //   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
@@ -64,30 +68,69 @@ export async function runDueAgents(d: Deps, ws: string): Promise<number[]> {
   return started
 }
 
-// Runs the browser stopped driving (the tab closed) are carried on here; a run
-// still going after 30 minutes is stopped. A heartbeat is the liveness mark:
-// a Worker that is still working keeps it fresh, so recovery does not steal a
-// turn from it.
+// Runs the browser stopped driving (the tab closed) are carried on here.
+//
+// A heartbeat is the liveness mark. A run is LIVE while its lock is held or its
+// heartbeat is newer than RUN_STALE_SECONDS: live runs are never resumed and
+// never failed by the cron (their own turn enforces the budget gracefully).
+// A run that is not live is either failed, on an explicit and configurable
+// budget, or resumed:
+//   * past its wall-clock budget (its own budget.max_wall_seconds, else
+//     RUN_MAX_WALL_SECONDS; 0 means no cap)   -> failed, reason wall_clock
+//   * no heartbeat for RUN_ABANDON_SECONDS    -> failed, reason abandoned
+//   * otherwise                               -> resumed through the queue
+// Failing bumps the attempt, so a Worker that is somehow still going cannot
+// write to the run afterwards.
 export async function resumeRuns(d: Deps, ws: string): Promise<{ resumed: number; failed: number }> {
-  const now = d.now().getTime()
+  const cfg = recoveryConfig(d)
+  const nowDate = d.now()
+  const now = nowDate.getTime()
   // A claimed send with no result is ambiguous, never silently retried.
   await recoverSending(d, ws)
-  const old = await d.sql<{ id: number }>(
-    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3, heartbeat_at = null
-       where workspace_id = $1 and status = 'running' and coalesce(heartbeat_at, touched_at, started_at) < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
-  for (const r of old) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run took too long and was stopped', 'failed')`, [r.id])
+  // Discovery jobs of stopped runs stop too, whenever and however they were created.
+  await cancelRunWork(d, ws).catch((e) => console.error('stopped-run sweep failed', e))
+  const running = await d.sql<{ id: number; attempt: number; started_at: Date; alive: Date; lock_until: Date | null; budget: unknown }>(
+    `select id, attempt, started_at, coalesce(heartbeat_at, touched_at, started_at) as alive, lock_until, budget
+       from runs where workspace_id = $1 and status = 'running'`, [ws])
+  let failed = 0
+  for (const r of running) {
+    const locked = r.lock_until != null && new Date(r.lock_until).getTime() > now
+    const alive = new Date(r.alive).getTime()
+    if (locked || alive > now - cfg.staleMs) continue // live
+    const wallMs = resolveBudget(r.budget, cfg.maxWallSeconds).max_wall_seconds * 1000
+    let reason: 'wall_clock' | 'abandoned' | null = null
+    if (wallMs > 0 && now - new Date(r.started_at).getTime() >= wallMs) reason = 'wall_clock'
+    else if (now - alive >= cfg.abandonMs) reason = 'abandoned'
+    if (!reason) continue
+    if (await failStaleRun(d, ws, Number(r.id), Number(r.attempt), reason, wallMs)) failed++
+  }
   const idle = await d.sql<{ id: number }>(
     `select id from runs where workspace_id = $1 and status = 'running'
         and coalesce(heartbeat_at, touched_at, started_at) < $2 and (lock_until is null or lock_until < $3)
       order by id limit 5`,
-    [ws, new Date(now - 60_000), d.now()])
+    [ws, new Date(now - cfg.staleMs), nowDate])
   // Runs from before the queue existed have no job: give them one, then consume.
   for (const r of idle) await enqueue(d, ws, Number(r.id))
   const resumedCount = await processQueue(d, ws, 5)
   // Expired raw records are pruned here; the canonical contact and message
   // rows are not touched by retention.
   await cleanupExpired(d, ws)
-  return { resumed: resumedCount, failed: old.length }
+  return { resumed: resumedCount, failed }
+}
+
+// Fenced by the attempt the cron saw: if a Worker advanced the run in the
+// meantime, nothing is written.
+async function failStaleRun(d: Deps, ws: string, runId: number, attempt: number, reason: 'wall_clock' | 'abandoned', wallMs: number): Promise<boolean> {
+  const text = reason === 'wall_clock' ? 'The run took too long and was stopped' : 'The run stopped responding and was stopped'
+  const rows = await d.sql<{ attempt: number }>(
+    `update runs set status = 'failed', error = $4, finished_at = $5, lock_until = null, heartbeat_at = null, attempt = attempt + 1
+      where workspace_id = $1 and id = $2 and attempt = $3 and status = 'running' returning attempt`,
+    [ws, runId, attempt, text, d.now()])
+  if (!rows.length) return false
+  await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', $2, 'failed')`, [runId, text])
+  if (reason === 'wall_clock') await recordEvent(d, ws, runId, 'budget', { kind: 'wall_clock', limit_seconds: Math.round(wallMs / 1000), by: 'recovery' }, { attempt: Number(rows[0].attempt) })
+  await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'failed', reason, by: 'recovery' }, { attempt: Number(rows[0].attempt) })
+  return true
 }
 
 // The queue consumer: claims a bounded batch of due jobs and drives each run
@@ -102,10 +145,11 @@ export async function processQueue(d: Deps, ws: string, limit = 5): Promise<numb
       const [r] = await d.sql<{ status: string; lock_until: Date | null; alive: Date }>(
         `select status, lock_until, coalesce(heartbeat_at, touched_at, started_at) as alive from runs where workspace_id = $1 and id = $2`, [ws, j.run_id])
       if (!r || r.status !== 'running') { await completeJob(d, ws, j.id); continue }
+      const stale = recoveryConfig(d).staleMs
       const now = d.now().getTime()
       const locked = r.lock_until != null && new Date(r.lock_until).getTime() > now
-      const fresh = new Date(r.alive).getTime() > now - STALE_MS
-      if (locked || fresh) { await releaseJob(d, ws, j.id, STALE_MS); continue }
+      const fresh = new Date(r.alive).getTime() > now - stale
+      if (locked || fresh) { await releaseJob(d, ws, j.id, stale); continue }
       const status = await execute(d, ws, j.run_id)
       ran++
       if (status === 'running') await releaseJob(d, ws, j.id, 0)

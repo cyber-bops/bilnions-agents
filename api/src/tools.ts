@@ -1,4 +1,5 @@
 import type { Deps } from './env'
+import { Cancelled, isActive } from './cancel'
 import { MEETING_STATUS, parseLagos, fmtLagos, lagosMidnight, meetingsBetween, meetingLine } from './meetings'
 import type { ToolSpec } from './groq'
 import { EMAIL_RE, lagos, LAGOS_OFFSET_MIN } from './util'
@@ -26,6 +27,24 @@ export type Ctx = {
   d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; ask?: string; plan?: Plan | null
   // the current attempt, so a tool write can be fenced to the turn that owns it
   attempt: number; turn: number; toolCallsUsed: () => number
+  // aborts when the run is stopped or superseded; tools that can, stop waiting
+  signal?: AbortSignal
+}
+
+// Every approval a tool creates goes through here. It is one statement gated on
+// the run still being active for this turn, so a stop (or a newer Worker) that
+// lands at any moment cannot be overtaken by a draft. An empty result means
+// either "already drafted" (idempotency key) or "cancelled"; the two are told apart.
+async function insertApproval(c: Ctx, type: string, title: string, detail: string, payloadJson: string, key: string): Promise<{ id: number }[]> {
+  const rows = await c.d.sql<{ id: number }>(
+    `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
+     select $1::text, $2::bigint, $3::text, $4::text, $5::text, $6::text, $7::jsonb, $8::timestamptz, $9::text
+      where exists (select 1 from runs where workspace_id = $1::text and id = $2::bigint and attempt = $10::int and status = 'running')
+     on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
+     returning id`,
+    [c.ws, c.runId, c.kind, type, title, detail, payloadJson, c.d.now(), key, c.attempt])
+  if (!rows.length && !(await isActive(c.d, c.ws, c.runId, c.attempt))) throw new Cancelled()
+  return rows
 }
 
 export const untrusted = (source: string, text: string) =>
@@ -255,10 +274,13 @@ const saveContact: Tool = {
     const rows = await c.d.sql<{ id: number }>(
       `insert into contacts (workspace_id, business, email, email_source, phone, area, website, place_id, source,
                              normalised_name, normalised_domain, normalised_phone, email_status, phone_status, website_status, discovery_job_id)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       select $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text,
+              $10::text, $11::text, $12::text, $13::text, $14::text, $15::text, $16::bigint
+        where exists (select 1 from runs where workspace_id = $1::text and id = $17::bigint and attempt = $18::int and status = 'running')
        on conflict do nothing returning id`,
       [c.ws, String(a.business).slice(0, 200), email, emailSource, phone, a.area ?? null, website, a.place_id ?? null, `agent:${c.kind}`,
-        normalName, normalDomain, normalPhone, emailStatus, phoneStatus, websiteStatus, jobId])
+        normalName, normalDomain, normalPhone, emailStatus, phoneStatus, websiteStatus, jobId, c.runId, c.attempt])
+    if (!rows.length && !(await isActive(c.d, c.ws, c.runId, c.attempt))) throw new Cancelled()
     if (!rows.length) return 'Not saved: it clashes with an existing contact.'
     const id = Number(rows[0].id)
     await recordEvidence(c, id, [
@@ -327,12 +349,7 @@ const draftEmail: Tool = {
     if (dup) return `There is already an email to ${ct.business} waiting for approval.`
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const key = `run:${c.runId}:email:${ct.id}`
-    const rows = await c.d.sql<{ id: number }>(
-      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
-       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
-       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
-       returning id`,
-      [c.ws, c.runId, c.kind, `Email to ${ct.business}`, `${ct.email} · ${String(a.subject).slice(0, 120)}`, JSON.stringify({ contact_id: ct.id, to: ct.email, subject: String(a.subject).slice(0, 200), body: String(a.body).slice(0, 5000) }), c.d.now(), key])
+    const rows = await insertApproval(c, 'email', `Email to ${ct.business}`, `${ct.email} · ${String(a.subject).slice(0, 120)}`, JSON.stringify({ contact_id: ct.id, to: ct.email, subject: String(a.subject).slice(0, 200), body: String(a.body).slice(0, 5000) }), key)
     if (!rows.length) return `An email to ${ct.business} was already drafted for this run.`
     c.approvalsMade++
     return `Drafted. The email to ${ct.business} is waiting for approval.`
@@ -354,12 +371,7 @@ const draftTeamEmail: Tool = {
     const subject = String(a.subject ?? '').trim().slice(0, 200), body = String(a.body ?? '').trim().slice(0, 5000)
     if (!subject || !body) return 'Write both a subject and a body.'
     const key = `run:${c.runId}:team:${subject.toLowerCase().slice(0, 80)}`
-    const rows = await c.d.sql<{ id: number }>(
-      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
-       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
-       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
-       returning id`,
-      [c.ws, c.runId, c.kind, `Email to the team: ${subject.slice(0, 80)}`, `${to} · ${subject.slice(0, 120)}`, JSON.stringify({ internal: true, contact_id: null, to, subject, body }), c.d.now(), key])
+    const rows = await insertApproval(c, 'email', `Email to the team: ${subject.slice(0, 80)}`, `${to} · ${subject.slice(0, 120)}`, JSON.stringify({ internal: true, contact_id: null, to, subject, body }), key)
     if (!rows.length) return 'That email to the team was already drafted for this run.'
     c.approvalsMade++
     return `Drafted. The email to the team (${to}) is waiting for approval.`
@@ -375,12 +387,7 @@ const draftPost: Tool = {
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const text = String(a.text).slice(0, 3000)
     const key = `run:${c.runId}:post:${String(a.channel)}`
-    const rows = await c.d.sql<{ id: number }>(
-      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
-       values ($1, $2, $3, 'post', $4, $5, $6, $7, $8)
-       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
-       returning id`,
-      [c.ws, c.runId, c.kind, `${a.channel} post`, text.slice(0, 120), JSON.stringify({ channel: a.channel, text }), c.d.now(), key])
+    const rows = await insertApproval(c, 'post', `${a.channel} post`, text.slice(0, 120), JSON.stringify({ channel: a.channel, text }), key)
     if (!rows.length) return `A ${a.channel} post was already drafted for this run.`
     c.approvalsMade++
     return `Drafted. The ${a.channel} post is waiting for approval.`
@@ -631,12 +638,7 @@ const draftMeetingEmail: Tool = {
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const subject = String(a.subject ?? '').slice(0, 200), body = String(a.body ?? '').slice(0, 5000)
     const key = `run:${c.runId}:meeting:${m.id}:${follow ? 'follow_up' : 'reminder'}`
-    const rows = await c.d.sql<{ id: number }>(
-      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
-       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
-       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
-       returning id`,
-      [c.ws, c.runId, c.kind, `${follow ? 'Follow-up' : 'Reminder'} to ${m.business}`, `${m.email} · ${subject.slice(0, 120)}`, JSON.stringify({ contact_id: m.contact_id, to: m.email, subject, body, meeting_id: m.id }), c.d.now(), key])
+    const rows = await insertApproval(c, 'email', `${follow ? 'Follow-up' : 'Reminder'} to ${m.business}`, `${m.email} · ${subject.slice(0, 120)}`, JSON.stringify({ contact_id: m.contact_id, to: m.email, subject, body, meeting_id: m.id }), key)
     if (!rows.length) return `A ${follow ? 'follow-up' : 'reminder'} for this meeting was already drafted for this run.`
     await c.d.sql(`update meetings set ${follow ? 'followup_approval_id' : 'reminder_approval_id'} = $2 where id = $1`, [m.id, rows[0].id])
     c.approvalsMade++
@@ -700,7 +702,13 @@ const remember: Tool = {
     if (!text) return 'Nothing to remember.'
     const [n] = await c.d.sql<{ n: string }>(`select count(*) n from memories where workspace_id = $1`, [c.ws])
     if (Number(n.n) >= 500) return 'Memory is full (500 facts). Ask the person to tidy it on the Knowledge page.'
-    await c.d.sql(`insert into memories (workspace_id, kind, text, run_id) values ($1, $2, $3, $4)`, [c.ws, a.everyone ? null : c.kind, text, c.runId])
+    const saved = await c.d.sql(
+      `insert into memories (workspace_id, kind, text, run_id)
+       select $1::text, $2::text, $3::text, $4::bigint
+        where exists (select 1 from runs where workspace_id = $1::text and id = $4::bigint and attempt = $5::int and status = 'running')
+       returning id`,
+      [c.ws, a.everyone ? null : c.kind, text, c.runId, c.attempt])
+    if (!saved.length) throw new Cancelled()
     return 'Remembered.'
   },
 }

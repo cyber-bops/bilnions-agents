@@ -7,6 +7,7 @@ import type { Deps } from './env'
 
 export const RUN_TURN = 'run_turn'
 // A run whose heartbeat is newer than this is considered alive.
+// Default only: the live value comes from recoveryConfig (RUN_STALE_SECONDS).
 export const STALE_MS = 60_000
 export const CLAIM_LEASE_MS = 5 * 60_000
 const BACKOFF_BASE_MS = 30_000

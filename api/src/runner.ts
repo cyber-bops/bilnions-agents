@@ -5,7 +5,9 @@ import { editedExamples } from './learn'
 import { fmtLagos } from './meetings'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
-import { enqueue, STALE_MS } from './queue'
+import { enqueue } from './queue'
+import { Cancelled, abortable, renewLease, watchCancel, cancelRunWork } from './cancel'
+import { recoveryConfig } from './recovery'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
 import { parseToolArgs } from './tool-args'
 import { resolveBudget, type RunBudget } from './budget'
@@ -119,7 +121,7 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
   if (!threadId) await d.sql(`update runs set thread_id = id where id = $1`, [id])
   await recordEvent(d, ws, id, 'status', { from: null, to: 'running', trigger, workflow }, { attempt: 0 })
   // Safety net: if nothing is driving this run a minute from now, the cron picks it up.
-  await enqueue(d, ws, id, { delayMs: STALE_MS }).catch((e) => console.error('job enqueue failed', e))
+  await enqueue(d, ws, id, { delayMs: recoveryConfig(d).staleMs }).catch((e) => console.error('job enqueue failed', e))
   return id
 }
 
@@ -179,6 +181,8 @@ export async function stopRun(d: Deps, ws: string, runId: number): Promise<boole
   if (r.length) {
     await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'Stopped by you', 'done')`, [runId])
     await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'stopped', actor: 'human' }, { attempt: Number(r[0].attempt) })
+    // work the run started in the background must not keep saving contacts
+    await cancelRunWork(d, ws, runId)
   }
   return r.length > 0
 }
@@ -197,7 +201,7 @@ export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boo
   if (!r.length) return false
   await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'redo', 'Picking up where it stopped', 'done')`, [runId])
   await recordEvent(d, ws, runId, 'status', { from: 'stopped_or_failed', to: 'running', actor: 'human' }, { attempt: Number(r[0].attempt) })
-  await enqueue(d, ws, runId, { delayMs: STALE_MS }).catch((e) => console.error('job enqueue failed', e))
+  await enqueue(d, ws, runId, { delayMs: recoveryConfig(d).staleMs }).catch((e) => console.error('job enqueue failed', e))
   return true
 }
 
@@ -206,6 +210,11 @@ export const FOLLOW_ON = /^(continue|carry on|go on|go ahead|proceed|keep going|
 
 // One turn. Returns the run's status afterwards.
 export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void): Promise<string> {
+  const turn: { stop?: () => void } = {}
+  try { return await advanceTurn(d, ws, runId, onText, turn) } finally { turn.stop?.() }
+}
+
+async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: string) => void) | undefined, turn: { stop?: () => void }): Promise<string> {
   const now = d.now()
   const [run] = await d.sql<RunState>(
     `update runs r
@@ -216,6 +225,9 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
                 (select count(*) from tool_calls tc where tc.run_id = r.id) as tool_calls_used`,
     [ws, runId, new Date(now.getTime() + LOCK_SEC * 1000), now])
   if (!run) return currentStatus(d, ws, runId)
+  // aborts when this turn stops being active (Stop pressed, run failed, or a newer Worker took it)
+  const cancel = new AbortController()
+  turn.stop = watchCancel(d, ws, runId, run.attempt, cancel)
 
   // Every write that belongs to this turn carries the attempt. A Worker that
   // lost its claim can still finish its HTTP request, but it cannot append a
@@ -230,7 +242,7 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     return rows
   }
   let tin = Number(run.tokens_in), tout = Number(run.tokens_out)
-  const budget: RunBudget = resolveBudget(run.budget)
+  const budget: RunBudget = resolveBudget(run.budget, recoveryConfig(d).maxWallSeconds)
   const stopForBudget = async (kind: string, message: string) => {
     await recordEvent(d, ws, runId, 'budget', { kind, limit: budget, turns: run.turns, tokens_in: tin, tokens_out: tout }, { turn: run.turns, attempt: run.attempt })
     await step('info', message)
@@ -304,7 +316,7 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       seen: msgs.filter((m) => m.role === 'tool').map((m) => m.content).join('\n'), plan,
       // what the person themselves wrote (never tool output, which stays untrusted)
       ask: msgs.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('You have not written an answer')).map((m) => m.content as string).join('\n'),
-      attempt: run.attempt, turn: run.turns, toolCallsUsed: () => toolCallsUsed,
+      attempt: run.attempt, turn: run.turns, toolCallsUsed: () => toolCallsUsed, signal: cancel.signal,
     }
     // out of turns: report progress honestly instead of failing
     if (run.turns >= budget.max_turns) {
@@ -358,6 +370,7 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       return { call, args, tool, invalid: parsed && !parsed.ok ? parsed.error : null }
     })
     const outs: string[] = new Array(prepared.length)
+    let cancelledNow = false
     const runOne = async (i: number) => {
       const { call, args, tool, invalid } = prepared[i]
       let out: string, ok = true, errorCode: string | null = null
@@ -373,6 +386,11 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
         const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, { rejected: true, raw: String(call.function.arguments ?? '').slice(0, 500) })
         if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs: 0 })
         await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
+      } else if (cancelledNow || !(await renewLease(d, ws, runId, run.attempt, LOCK_SEC))) {
+        // checked between tools and before every tool that could have a side effect
+        cancelledNow = true
+        out = 'The run was stopped, so this was not done.'
+        ok = false; errorCode = 'cancelled'
       } else if (budget.max_tool_calls > 0 && toolCallsUsed >= budget.max_tool_calls) {
         out = `This run has reached its tool-call budget (${budget.max_tool_calls}). Do not call more tools; summarise what you have and what is left.`
         ok = false; errorCode = 'budget_exceeded'
@@ -382,10 +400,10 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
         const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, args)
         await recordEvent(d, ws, runId, 'tool_start', { tool: call.function.name, args }, { turn: run.turns, attempt: run.attempt })
         try {
-          out = await tool.run(ctx, args)
+          out = await abortable(tool.run(ctx, args), cancel.signal)
         } catch (e) {
-          out = `The tool failed: ${(e as Error).message}`
-          ok = false; errorCode = 'tool_error'
+          if (e instanceof Cancelled) { cancelledNow = true; out = 'The run was stopped before this finished; nothing more was saved.'; ok = false; errorCode = 'cancelled' }
+          else { out = `The tool failed: ${(e as Error).message}`; ok = false; errorCode = 'tool_error' }
         }
         const durationMs = Date.now() - started
         if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs })

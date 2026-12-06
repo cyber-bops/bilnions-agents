@@ -1,21 +1,384 @@
-# Implementation Log
+# Implementation log
 
-## Phase C — Item 2: Durable Job Queue
+A short, factual record of what has been built, what it changed, and how it was
+verified. It is not a changelog of every commit and it is not a runtime
+instruction source. PostgreSQL remains authoritative for runtime state.
 
-Status: VERIFIED LOCALLY
+**Last updated:** 2026-12-06
 
-Implemented:
-- Additive migration 0013 for durable job queue.
-- Enqueue, claim, complete, release and fail operations.
-- Concurrent job claiming using PostgreSQL SKIP LOCKED.
-- Retry handling, backoff and dead-letter behaviour.
-- Queue-based cron processing.
-- Safety-net queue jobs for newly started and resumed runs.
+---
 
-Verification:
-- TypeScript typecheck: PASSED.
-- Automated tests: 326 passed, 2 skipped, 0 failed.
-- Job queue tests: 11 passed.
-- Local PostgreSQL startup and shutdown: PASSED.
+## Milestone 1 — Phase B execution safeguards (complete)
 
-Production migration and deployment: NOT PERFORMED.
+**Goal:** make runs durable, observable, budgeted, and safe to retry before
+building discovery and the ICM layer on top.
+
+**Implemented**
+
+- Additive migrations `0008_discovery.sql`, `0009_run_events.sql`,
+  `0010_idempotency_retention.sql`, `0011_phase_b_runtime.sql`.
+- Ordered `run_events` with a concurrency-safe per-run sequence
+  (`runs.event_seq`), and one `tool_calls` row per tool execution.
+- Attempt fencing on every run write (`runs.attempt`), heartbeat renewal, and
+  stale-attempt rejection.
+- Per-run budgets (`runs.budget`): turns, tool calls, tokens, wall clock.
+- Deterministic contact normalisation and verification
+  (`found`, `syntax_valid`, `domain_verified`, `verified`); no mailbox is
+  marked `verified` without a configured provider.
+- Idempotent approvals: one idempotency key per draft, delivery states
+  (`unknown|sent|delivered|bounced|failed|ambiguous`), safe recovery of stuck
+  `sending` rows.
+- Resend sends carry an `Idempotency-Key` and a timeout; a transport failure
+  after the request is recorded as `ambiguous`, not retried blindly.
+- Retention cleanup driven by per-row `expires_at`; `NULL` means deliberate
+  hold.
+- API: `budget` and `workflow` accepted on run creation, `GET
+  /api/runs/:id/events?after=`, run detail includes `workflow` and `attempt`.
+
+**Verification**
+
+- `cd api && npx tsc --noEmit` — pass.
+- `cd api && npm test` — 120 tests pass (108 existing, 3 migration, 9 Phase B
+  runtime).
+- Auto-send test updated to require `email_status = 'verified'` and a known
+  source, matching the code gate.
+
+**Measured effect**
+
+- Every tool call and status change now has a machine record.
+- A stale Worker cannot finalise a newer attempt.
+- A duplicate approval click does not send twice; an ambiguous send is visible.
+
+**Known limits**
+
+- No mailbox verification provider is configured, so email verification stops
+  at `syntax_valid` or `domain_verified`.
+- `delivery_state` is recorded from what the provider says; it is not an
+  exactly-once delivery proof.
+
+---
+
+## Milestone 2 — ICM workspace and validation (complete)
+
+**Goal:** make workflow context explicit, machine-readable, budgeted, and
+testable without replacing the runtime.
+
+**Implemented**
+
+- `_shared/company.md`, `voice.md`, `governance.md`, `context-policy.md`,
+  `model-profiles.md`.
+- `_shared/tools/` (`registry.md`, `integrations.md`) and `_shared/quality/`
+  (`checks.md`, `evals.md`).
+- `knowledge/healthcare.md`, `knowledge/lagos-areas.md`.
+- `_schemas/context-manifest.schema.json`, `execution-step.schema.json`,
+  `model-profile.schema.json`.
+- `_templates/manifest.json`, `model-profile.json`, plus the existing
+  workflow/stage/reference starters.
+- Five workflow folders: `10_merchant_discovery` (with seven stage contracts
+  and four references), and contract-only `20`–`50`.
+- `_tools/validate_icm.mjs`: manifests validate against the schemas; declared
+  files exist; stages declare ownership, input/output, validation, failure,
+  retry, side effect, approval, budget and observability; external-send or
+  financial steps require approval; tool names exist in `api/src/tools.ts`;
+  links resolve; no obvious secret appears; the generated registry is fresh.
+
+**Decisions**
+
+- Manifests are **JSON** (`manifest.json`), not YAML. JSON avoids a YAML parser
+  dependency in both the Worker and the validator, and validates directly
+  against JSON Schema. The proposal's target structure is updated to match.
+- Validation runs in Node (`_tools/validate_icm.mjs`), so it uses the runtime
+  already required by the repository and needs no Python package.
+- The runtime registry is generated (`api/src/icm-registry.ts`) and checked for
+  freshness. The Worker never reads the filesystem at request time.
+
+**Verification**
+
+- `node _tools/validate_icm.mjs` — 5 manifests, 31 stages, 41 declared files,
+  67 internal links, 28 tools; no errors (five duplicate-guidance warnings).
+- `cd api && npx tsc --noEmit` — pass.
+
+---
+
+## Milestone 3 — Runtime ICM loader (complete, flagged)
+
+**Goal:** let a run load the selected workflow's declared context without
+loading the whole tree, and never silently truncate governance.
+
+**Implemented**
+
+- `api/scripts/generate-icm-registry.mjs` compiles the manifests and their
+  declared Markdown into `api/src/icm-registry.ts`.
+- `api/src/icm.ts`: `listWorkflows`, `manifest`, `declaredFiles`, `readFile`
+  (allowlisted to declared files), `assembleContext` (mandatory first, optional
+  until the role budget, trimmed files reported), `describeWorkflow`,
+  `catalogue`, and `icmEnabled`.
+- `ContextBudgetExceeded` is explicit: mandatory context that does not fit the
+  role budget fails the run; it is never shortened.
+- `api/src/runner.ts`: when `ICM_ENABLED` is on and `runs.workflow` is set, the
+  declared context is added once, before the first turn, and recorded as
+  `context_loaded` / `context_trimmed` events.
+- `read_workflow` tool: list workflows, read a contract, or read one declared
+  reference file. It cannot read an undeclared path.
+- `GET /api/workflows` returns the catalogue without file bodies.
+- `api/src/model-profiles.ts`: profiles start `unmeasured`; role routing is
+  gated by `ICM_MODEL_ROUTING` and has no effect until a role is approved.
+
+**Verification**
+
+- `api/test/discovery.test.ts` covers context assembly, allowlisting, overflow,
+  the catalogue, and the API route.
+- `cd api && npx tsc --noEmit` — pass.
+
+---
+
+## Milestone 4 — Merchant discovery engine (complete)
+
+**Goal:** replace ad-hoc searches with a deterministic, resumable job that
+persists provenance and never fabricates contact data.
+
+**Implemented**
+
+- `api/src/discovery.ts`:
+  - area resolution once (Nominatim, then Photon) and a stable query matrix,
+    including a 2×2 grid for dense areas;
+  - Overpass queries with mirror fallback and a bounded timeout;
+  - every raw element persisted as a `discovery_candidates` row before the next
+    query (`on conflict` on the source ref), so a crash loses at most the
+    current query;
+  - exact-match normalisation (name, domain, phone, email) with the raw value
+    kept;
+  - conservative promotion: link or mark `duplicate`, never merge on name alone
+    across areas, fill only missing fields, and record a `contact_evidence` row
+    for every saved field;
+  - bounded deterministic verification (syntax, MX, phone, reachability); never
+    sets `verified` without a provider;
+  - fixed-score ranking with reasons and explicit exclusion of public
+    facilities;
+  - `createJob`, `advanceJob`, `cancelJob`, `listJobs`, `jobDetail`, `rankJob`.
+- Tools: `start_discovery` and `check_discovery` (dome only). Discovery has no
+  draft or send tool.
+- API: `GET/POST /api/discovery`, `GET /api/discovery/:id`,
+  `POST /api/discovery/:id/advance`, `POST /api/discovery/:id/cancel`.
+
+**Verification**
+
+- `api/test/discovery.test.ts` (14 tests): area resolution, query matrix,
+  persistence, evidence, dedupe, resume, dirty listing, cross-area name
+  collision, provider outage, deterministic ranking, idempotency, API routes.
+- `cd api && npm test` — 134 tests pass (108 agents, 14 discovery, 9 Phase B
+  runtime, 3 migration).
+
+**Measured effect**
+
+- A resumed job does not duplicate a contact and does not lose a candidate.
+- An invalid email is never promoted; the raw phone is kept and its normalised
+  key is separate.
+- Every saved email, phone, website and address has dated evidence.
+
+**Known limits**
+
+- No end-to-end evaluation on a real area has been recorded yet, so the
+  workflow is `implemented`, not `verified`.
+- Google Places is still an alternative source for the manual `search_places`
+  tool; the discovery engine currently uses OSM only.
+- Enrichment from a candidate's own website is described in stage 04 but is not
+  yet run automatically inside the job; the existing `read_website` /
+  `find_email` tools cover it when a model asks.
+
+---
+
+## Milestone 5 — Model efficiency and product readiness (in progress)
+
+**Implemented**
+
+- `api/scripts/benchmark-models.mjs`: a fixed, deterministic task set for
+  `plan`, `act`, `review`, `extract` and `write`; measures success, unsupported
+  claims, tool-arg validity, JSON validity, latency and estimated cost. It is
+  manual and live; CI does not call a provider.
+- `_shared/model-profiles.md` and `api/src/model-profiles.ts` record the
+  policy: no role is approved until a benchmark result is reviewed.
+- `docs/OPERATIONS.md`: deploy order, additive-migration rules, environment
+  flags, what to watch, run recovery, ICM regeneration, retention, rollback.
+- `api/src/icm.ts` adds deterministic workflow selection (`selectWorkflow`):
+  an obvious ask maps to one workflow; anything else has no workflow. A run
+  accepts an explicit `workflow` only when the manifest declares it. Selection
+  happens only when `ICM_ENABLED` is on, so default behaviour is unchanged.
+- Tenant isolation: `api/test/discovery.test.ts` proves a job is not visible,
+  readable, advanceable, or cancellable from another workspace.
+- `api/test/discovery.test.ts` covers workflow selection and the recorded
+  `runs.workflow` through the API.
+
+- `api/test/live-discovery.test.ts` runs the real engine against live
+  Nominatim/Overpass and the throwaway test database when `LIVE_DISCOVERY=1`.
+  It is skipped by default; the normal suite never calls a provider.
+- `OVERPASS_URL` lets an operator point discovery at a working Overpass mirror
+  without a deploy (tried before the built-in list).
+- Retention pruning is bounded per table (`cleanupExpired(d, ws, batch)`), so a
+  backlog does not hold one long transaction on Neon's HTTP driver.
+
+**Verification**
+
+- `cd api && npx tsc --noEmit` — pass.
+- `cd api && npm test` — 140 tests pass (108 agents, 19 discovery, 10 Phase B
+  runtime, 3 migration); the live evaluation test is skipped by default.
+- `node _tools/validate_icm.mjs` — no errors.
+
+**Live evaluation attempt (2026-12-06)**
+
+- Nominatim resolved `Lekki Phase 1, Lagos` to a real bounding box.
+- Every public Overpass mirror then failed from this network: the main host
+  timed out, one returned an empty/broken database, one was at capacity (502),
+  one refused non-whitelisted use (403), and others were unreachable.
+- The engine behaved correctly: it paused the job, kept the cursor, and
+  recorded the failed query instead of inventing results.
+- No end-to-end result is recorded, so `10_merchant_discovery` stays
+  `implemented`, not `verified`. Re-run with a working mirror or
+  `OVERPASS_URL` when the provider recovers.
+
+**Remaining**
+
+- Run the benchmark against the models on the account and record the result.
+  The key exists only as a write-only Cloudflare secret, so it cannot be read
+  back by the CLI; export it locally or authorize a one-off run in the Worker.
+- End-to-end evaluation of `10_merchant_discovery` on a fixed real area.
+- Alerting is documented but not yet wired to a pager or inbox.
+
+---
+
+## Phase 2: discovery coverage (branch `discovery-coverage`)
+
+**Verified baseline first.** The ZIP was byte-identical to GitHub `main` at
+`eaed484`; `70c092d` is an ancestor of `main`. 140 tests, typecheck, web build
+and ICM validation all passed before any change.
+
+**Problems found in the code (beyond the two the audit named)**
+
+- `buildQueryMatrix` ended in `slice(0, 12)` with tiles outermost, so a 4-tile
+  grid with 4+ categories silently lost the last tiles.
+- Each Overpass query ended `out ... 120`: a dense tile was silently cut at 120.
+- A failed query left the cursor on itself, so one failing query blocked the job.
+- Reaching `max_total` ended the job with later queries unreported; promotion
+  was limited per call and a job could be marked `done` with candidates still `new`.
+- No lease: two callers could advance one job and overwrite each other.
+- `normaliseDomain` makes every Facebook/Instagram page `facebook.com` and every
+  Gmail address `gmail.com`; domain matching would merge unrelated clinics.
+- `search_places` deduplicated by lower-cased name only, merging same-name
+  businesses in different places, and capped at 50 without saying so.
+
+**Changes**
+
+- Complete, persisted, fairly ordered plan with per-entry status; request
+  budget; adaptive splitting of full tiles (depth 2, 400-entry ceiling);
+  explicit `deferred`/`failed`/`truncated` reporting; `coverage` in job stats.
+- Retries behind untried queries, 3 attempts, stop after two failures in a row.
+- Lease with fencing and heartbeat on every write; cancel is respected mid-call.
+- Rate limit (`DISCOVERY_MIN_INTERVAL_MS`) and bounded concurrency (default 1, max 3).
+- The cron resumes idle paused jobs (`resumeDiscoveryJobs`), oldest first.
+- One matcher (`sameBusiness`) and one dedupe for discovery and `search_places`;
+  shared hosts and free mailboxes are never identities; same-name needs the same
+  area or nearby coordinates.
+- `search_places` now calls `resolveAreaBox` / `overpassSearch` / `dedupeFound` /
+  `knownContacts`. Name, schema and result fields are unchanged; it now reports
+  merged duplicates, the 50-result cap and provider truncation (notes come first,
+  because older tool results are shortened from the end). It stays a separate
+  tool because it is an unsaved, single-call preview, and because the Google
+  Places path has no job equivalent.
+- Candidate rows are inserted in one statement per query (Worker subrequests).
+- Migration `0012_discovery_plan.sql` (additive): lease columns, `query_id`.
+- API: `POST /discovery` and `/advance` accept `max_queries`; `/advance` accepts
+  `concurrency`; job detail adds `plan`. Existing fields are unchanged.
+
+**Evidence.** 179 API tests pass (140 existing, 39 new in
+`api/test/discovery-plan.test.ts`), all against a simulated provider. No live
+provider was used. See the regression list in that file.
+
+**Not done / remaining risk**
+
+- Name+area matching is still weak for chains with identically named branches in
+  one suburb and no coordinates; they stay separate by design.
+- A job's `max_total` counts saved contacts, not candidates.
+- `verifyNew` still limits verification per call; website enrichment is Phase 3.
+- Plan sizes assume the Worker paid plan for subrequest allowance; the per-call
+  limit of 12 requests keeps a free-plan call near the limit but is not proven.
+
+---
+
+## Phase C, increment 1: durable job queue (VERIFIED)
+
+Roadmap §6 item 2. Migration `0013_job_queue.sql` (additive; apply before deploying the code),
+`src/queue.ts` (enqueue, claim with lease and `skip locked`, complete, release, fail with backoff,
+dead-letter), `processQueue` in `src/schedule.ts`. `startRun` and `resumeRun` enqueue a job due in 60s
+as a safety net; the 2-minute cron consumes a bounded batch (5) and never executes a finished run or
+one whose lock or heartbeat is live. Runs without a job (from before this change) are enqueued by
+`resumeRuns`. Enqueue failure in `startRun` is logged, not fatal. Tests: `api/test/job-queue.test.ts` (11).
+
+Verified by the project owner on a local machine (not by the author, who had no runtime):
+TypeScript typecheck passed; full suite 326 passed, 2 skipped, 0 failed; all 11 job-queue tests
+passed; local PostgreSQL start and stop succeeded. Not applied to production; not deployed.
+
+---
+
+## Phase C items 3 and 4: heartbeat recovery and true cancellation (UNVERIFIED: not yet run)
+
+No migration. Tests: `api/test/cancel-recovery.test.ts`. The author had no runtime: typecheck and
+tests have NOT been run.
+
+**Item 4, cancellation.** A turn is *active* only while the run is `running` and still on the attempt
+that turn claimed (`src/cancel.ts`). Stop, a failure by recovery, or a newer Worker each end that.
+Three layers use it. (1) Before every real tool, `renewLease` renews the lock and heartbeat and says
+whether the turn is still active; if not, the tool and the rest of the turn are skipped.
+(2) Every write that creates an approval (4 tools, via `insertApproval`), a contact (`save_contact`) or
+a memory is one statement gated on the same condition, so a Stop landing between check and write
+cannot be overtaken; the tool then reports a cancel, not "already drafted". (3) Each turn has an
+`AbortSignal` (`Ctx.signal`) driven by a 2s watch; `abortable` stops waiting for a slow tool at once.
+The tool itself is not killed: only its gated writes are prevented. `stopRun` also cancels the run's
+discovery jobs, and the cron sweeps jobs of stopped runs created after the stop.
+Not gated: updates to contacts that already exist (`save_contact` filling a field), and `start_discovery`
+creating a job (swept by the cron within one cycle). Say so before relying on either.
+
+**Item 3, recovery.** A run is *live* while its lock is held or its heartbeat is newer than
+`RUN_STALE_SECONDS` (default 60); live runs are never resumed or failed by the cron. A run that is not
+live is failed past its wall-clock budget (its own `budget.max_wall_seconds`, else
+`RUN_MAX_WALL_SECONDS`, default 1800; 0 = no cap), failed as abandoned after `RUN_ABANDON_SECONDS`
+(default 1800, never below twice the stale threshold), otherwise resumed through the queue. Failing
+bumps the attempt, is fenced by the attempt the cron saw, and records a `budget`/`status` event with
+the reason. All defaults reproduce the previous behaviour. A long turn now keeps its lock by renewing
+it between tools.
+
+Behaviour change to check: the old 30-minute rule failed runs with no heartbeat for 30 minutes; the
+new rule also fails a non-live run that has exceeded its wall-clock budget since it started.
+
+First local run (project owner): typecheck passed; 343 passed, 1 failed, 2 skipped. The one failure was the
+test 'two crons at once', which counted the planning call as a second execution; the test now counts the
+planning call, the agent call and the claimed attempt separately. Still UNVERIFIED until the full suite passes.
+
+Not done: items 1, 5, 6, 7, 8 of §6.
+
+---
+
+## How to verify the current state
+
+```sh
+cd api
+npx tsc --noEmit
+npm run db:up
+npm test
+npm run db:down
+
+cd ../web
+npm run build
+
+cd ..
+node _tools/validate_icm.mjs
+node api/scripts/generate-icm-registry.mjs --stdout > /dev/null
+```
+
+---
+
+## Stage 0: security hotfix (not deployed)
+
+Safe fetcher for every model- or record-supplied URL, strict tool arguments, evidence-gated phone and
+website, fail-closed auto-approval. No migration. See `docs/STAGE0_SECURITY_HOTFIX.md` and
+`docs/SECURITY_SSRF.md`. 129 DB-free tests passed locally under a vitest-API shim; the DB-backed tests
+were written but not run (no PostgreSQL in the authoring sandbox).
