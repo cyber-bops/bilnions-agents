@@ -25,15 +25,15 @@ const positive = (v: unknown, fallback: number): number => {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
 }
 
-export function resolveBudget(raw: unknown): RunBudget {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_BUDGET }
+export function resolveBudget(raw: unknown, wallDefault: number = DEFAULT_BUDGET.max_wall_seconds): RunBudget {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_BUDGET, max_wall_seconds: wallDefault }
   const b = raw as Record<string, unknown>
   return {
     max_turns: positive(b.max_turns, DEFAULT_BUDGET.max_turns),
     max_tool_calls: positive(b.max_tool_calls, DEFAULT_BUDGET.max_tool_calls),
     // 0 is allowed: it means the monthly budget is the only token cap.
     max_tokens: b.max_tokens === 0 ? 0 : positive(b.max_tokens, DEFAULT_BUDGET.max_tokens),
-    max_wall_seconds: b.max_wall_seconds === 0 ? 0 : positive(b.max_wall_seconds, DEFAULT_BUDGET.max_wall_seconds),
+    max_wall_seconds: b.max_wall_seconds === 0 ? 0 : positive(b.max_wall_seconds, wallDefault),
   }
 }
 

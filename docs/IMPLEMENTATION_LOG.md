@@ -304,6 +304,59 @@ provider was used. See the regression list in that file.
 
 ---
 
+## Phase C, increment 1: durable job queue (VERIFIED)
+
+Roadmap §6 item 2. Migration `0013_job_queue.sql` (additive; apply before deploying the code),
+`src/queue.ts` (enqueue, claim with lease and `skip locked`, complete, release, fail with backoff,
+dead-letter), `processQueue` in `src/schedule.ts`. `startRun` and `resumeRun` enqueue a job due in 60s
+as a safety net; the 2-minute cron consumes a bounded batch (5) and never executes a finished run or
+one whose lock or heartbeat is live. Runs without a job (from before this change) are enqueued by
+`resumeRuns`. Enqueue failure in `startRun` is logged, not fatal. Tests: `api/test/job-queue.test.ts` (11).
+
+Verified by the project owner on a local machine (not by the author, who had no runtime):
+TypeScript typecheck passed; full suite 326 passed, 2 skipped, 0 failed; all 11 job-queue tests
+passed; local PostgreSQL start and stop succeeded. Not applied to production; not deployed.
+
+---
+
+## Phase C items 3 and 4: heartbeat recovery and true cancellation (UNVERIFIED: not yet run)
+
+No migration. Tests: `api/test/cancel-recovery.test.ts`. The author had no runtime: typecheck and
+tests have NOT been run.
+
+**Item 4, cancellation.** A turn is *active* only while the run is `running` and still on the attempt
+that turn claimed (`src/cancel.ts`). Stop, a failure by recovery, or a newer Worker each end that.
+Three layers use it. (1) Before every real tool, `renewLease` renews the lock and heartbeat and says
+whether the turn is still active; if not, the tool and the rest of the turn are skipped.
+(2) Every write that creates an approval (4 tools, via `insertApproval`), a contact (`save_contact`) or
+a memory is one statement gated on the same condition, so a Stop landing between check and write
+cannot be overtaken; the tool then reports a cancel, not "already drafted". (3) Each turn has an
+`AbortSignal` (`Ctx.signal`) driven by a 2s watch; `abortable` stops waiting for a slow tool at once.
+The tool itself is not killed: only its gated writes are prevented. `stopRun` also cancels the run's
+discovery jobs, and the cron sweeps jobs of stopped runs created after the stop.
+Not gated: updates to contacts that already exist (`save_contact` filling a field), and `start_discovery`
+creating a job (swept by the cron within one cycle). Say so before relying on either.
+
+**Item 3, recovery.** A run is *live* while its lock is held or its heartbeat is newer than
+`RUN_STALE_SECONDS` (default 60); live runs are never resumed or failed by the cron. A run that is not
+live is failed past its wall-clock budget (its own `budget.max_wall_seconds`, else
+`RUN_MAX_WALL_SECONDS`, default 1800; 0 = no cap), failed as abandoned after `RUN_ABANDON_SECONDS`
+(default 1800, never below twice the stale threshold), otherwise resumed through the queue. Failing
+bumps the attempt, is fenced by the attempt the cron saw, and records a `budget`/`status` event with
+the reason. All defaults reproduce the previous behaviour. A long turn now keeps its lock by renewing
+it between tools.
+
+Behaviour change to check: the old 30-minute rule failed runs with no heartbeat for 30 minutes; the
+new rule also fails a non-live run that has exceeded its wall-clock budget since it started.
+
+First local run (project owner): typecheck passed; 343 passed, 1 failed, 2 skipped. The one failure was the
+test 'two crons at once', which counted the planning call as a second execution; the test now counts the
+planning call, the agent call and the claimed attempt separately. Still UNVERIFIED until the full suite passes.
+
+Not done: items 1, 5, 6, 7, 8 of §6.
+
+---
+
 ## How to verify the current state
 
 ```sh
