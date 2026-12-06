@@ -44,6 +44,7 @@ npm run db:down
 | `ICM_ENABLED` | off | Load the selected workflow's declared context into a run. |
 | `ICM_MODEL_ROUTING` | off | Allow plan/review to use a benchmark-approved model. No role is approved yet. |
 | `EMAIL_VERIFY_API_KEY` | unset | Enables mailbox verification. Without it, email stops at `domain_verified`. |
+| `OVERPASS_URL` | unset | An Overpass mirror tried before the built-in list, for provider outages. |
 
 Turning a flag on changes behaviour. Deploy it separately from a code change
 where possible, and watch the first runs.

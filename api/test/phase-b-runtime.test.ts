@@ -142,6 +142,16 @@ describe('Phase B runtime integration', () => {
     expect((await sql(`select 1 from run_events where run_id = $1 and seq = 999`, [id])).length).toBe(0)
   })
 
+  it('prunes in bounded batches so a backlog never holds one long transaction', async () => {
+    const d = makeDeps(fakeNet())
+    const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
+    for (let i = 0; i < 3; i++) {
+      await sql(`insert into run_events (workspace_id, run_id, seq, type, expires_at) values ('zome', $1, $2, 'status', now() - interval '1 day')`, [id, 1000 + i])
+    }
+    expect((await cleanupExpired(d, 'zome', 2)).run_events).toBe(2)
+    expect((await cleanupExpired(d, 'zome', 2)).run_events).toBe(1)
+  })
+
   it('verifies syntax, domain and reachability without claiming a mailbox', async () => {
     const net = fakeNet({
       dnsMx: true,

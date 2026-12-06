@@ -17,14 +17,22 @@ export async function ensureRetentionSettings(d: Deps, ws: string): Promise<void
      on conflict (workspace_id) do nothing`, [ws])
 }
 
-export async function cleanupExpired(d: Deps, ws: string): Promise<Record<string, number>> {
+// Delete expired raw rows in bounded batches. A long transaction on Neon's
+// HTTP driver is worse than a little backlog, so each call removes at most
+// `batch` rows per table and the next cron continues.
+export async function cleanupExpired(d: Deps, ws: string, batch = 500): Promise<Record<string, number>> {
   await ensureRetentionSettings(d, ws)
   const deleted: Record<string, number> = {}
+  const limit = Math.max(1, Math.min(batch, 5000))
   for (const table of TABLES) {
     const rows = await d.sql<{ id: number }>(
       `delete from ${table}
-        where workspace_id = $1 and expires_at is not null and expires_at < $2
-        returning id`, [ws, d.now()])
+        where id in (
+          select id from ${table}
+           where workspace_id = $1 and expires_at is not null and expires_at < $2
+           order by id limit $3
+        )
+        returning id`, [ws, d.now(), limit])
     deleted[table] = rows.length
   }
   return deleted

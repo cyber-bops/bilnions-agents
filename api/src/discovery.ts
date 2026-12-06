@@ -169,7 +169,9 @@ export async function overpassSearch(d: Deps, category: HealthCategory, box: [nu
   const query = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${b});nwr["healthcare"~"^(${kinds})$"]["name"](${b}););out center tags 120;`
   let elements: Element[] | null = null
   let provider = ''
-  for (const host of OVERPASS) {
+  // An operator can point discovery at a working mirror without a deploy.
+  const hosts = [d.env.OVERPASS_URL, ...OVERPASS].filter((h): h is string => !!h)
+  for (const host of hosts) {
     try {
       const r = await d.fetch(host, {
         method: 'POST',

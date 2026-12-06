@@ -111,6 +111,14 @@ describe('merchant discovery', () => {
     expect(failed[0].stats.failed_queries.length).toBeGreaterThan(0)
   })
 
+  it('uses an operator-supplied Overpass mirror first', async () => {
+    const n = net()
+    const d = makeDeps(n, undefined, { OVERPASS_URL: 'https://mirror.example/api/interpreter' })
+    const job = await createJob(d, 'zome', { kind: 'dome', area: 'Lekki, Lagos', categories: 'clinic', max_total: 5 })
+    await advanceJob(d, 'zome', job.id, { maxQueries: 1, maxVerify: 0 })
+    expect(n.calls.some((x: any) => x.url === 'https://mirror.example/api/interpreter')).toBe(true)
+  })
+
   it('ranks deterministically with reasons and excludes public facilities', async () => {
     const d = makeDeps(net({ osm: { bbox, elements: [
       { type: 'node', id: 30, tags: { name: 'Reach Clinic', amenity: 'clinic', email: 'desk@reach.example', website: 'https://reach.example', phone: '08030000000', 'addr:suburb': 'Lekki' } },

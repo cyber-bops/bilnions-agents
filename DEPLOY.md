@@ -49,6 +49,8 @@ Optional flags, off unless set:
   effect yet.
 - `EMAIL_VERIFY_API_KEY` enables mailbox verification. Without it, an email
   stops at `domain_verified` and is never marked `verified`.
+- `OVERPASS_URL` points discovery at a specific Overpass mirror, tried before
+  the built-in list. Use it during a provider outage; no deploy is needed.
 
 After editing a workflow manifest, contract, or shared reference, regenerate
 the runtime registry before deploying:

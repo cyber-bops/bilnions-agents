@@ -4,6 +4,8 @@ export type Env = {
   GROQ_API_KEY?: string
   RESEND_API_KEY?: string
   PLACES_API_KEY?: string
+  // optional Overpass mirror, tried before the built-in list
+  OVERPASS_URL?: string
   // signing secret of the Resend webhook that delivers replies (whsec_…)
   RESEND_WEBHOOK_SECRET?: string
   // a Full access Resend key, used only to read received replies (a Sending

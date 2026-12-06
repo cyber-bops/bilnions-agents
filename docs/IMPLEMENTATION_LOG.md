@@ -209,16 +209,38 @@ persists provenance and never fabricates contact data.
 - `api/test/discovery.test.ts` covers workflow selection and the recorded
   `runs.workflow` through the API.
 
+- `api/test/live-discovery.test.ts` runs the real engine against live
+  Nominatim/Overpass and the throwaway test database when `LIVE_DISCOVERY=1`.
+  It is skipped by default; the normal suite never calls a provider.
+- `OVERPASS_URL` lets an operator point discovery at a working Overpass mirror
+  without a deploy (tried before the built-in list).
+- Retention pruning is bounded per table (`cleanupExpired(d, ws, batch)`), so a
+  backlog does not hold one long transaction on Neon's HTTP driver.
+
 **Verification**
 
 - `cd api && npx tsc --noEmit` — pass.
-- `cd api && npm test` — 138 tests pass (108 agents, 18 discovery, 9 Phase B
-  runtime, 3 migration).
+- `cd api && npm test` — 140 tests pass (108 agents, 19 discovery, 10 Phase B
+  runtime, 3 migration); the live evaluation test is skipped by default.
 - `node _tools/validate_icm.mjs` — no errors.
+
+**Live evaluation attempt (2026-12-06)**
+
+- Nominatim resolved `Lekki Phase 1, Lagos` to a real bounding box.
+- Every public Overpass mirror then failed from this network: the main host
+  timed out, one returned an empty/broken database, one was at capacity (502),
+  one refused non-whitelisted use (403), and others were unreachable.
+- The engine behaved correctly: it paused the job, kept the cursor, and
+  recorded the failed query instead of inventing results.
+- No end-to-end result is recorded, so `10_merchant_discovery` stays
+  `implemented`, not `verified`. Re-run with a working mirror or
+  `OVERPASS_URL` when the provider recovers.
 
 **Remaining**
 
 - Run the benchmark against the models on the account and record the result.
+  The key exists only as a write-only Cloudflare secret, so it cannot be read
+  back by the CLI; export it locally or authorize a one-off run in the Worker.
 - End-to-end evaluation of `10_merchant_discovery` on a fixed real area.
 - Alerting is documented but not yet wired to a pager or inbox.
 
