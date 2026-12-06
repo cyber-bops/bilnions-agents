@@ -50,78 +50,36 @@ async function madeToday(c: Ctx): Promise<number> {
 
 // Finding businesses. OpenStreetMap by default (free, no key); Google Places
 // instead when a PLACES_API_KEY is set. OpenStreetMap data is © OpenStreetMap
-// contributors (ODbL). Nominatim allows one request a second, with a
-// User-Agent that names the app; Overpass asks for fair use.
-const OSM_UA = 'Bilnions/1.0 (+https://agents.usezome.com)'
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']
-const KINDS: Record<string, string[]> = {
-  clinic: ['clinic', 'doctors'], hospital: ['hospital'], pharmacy: ['pharmacy'], dentist: ['dentist'], laboratory: ['laboratory'],
-  any: ['clinic', 'doctors', 'hospital', 'pharmacy', 'dentist', 'laboratory'],
+// contributors (ODbL).
+//
+// search_places is the quick, interactive lookup: it answers in one tool call
+// and persists nothing. start_discovery is the durable, resumable job. They
+// stay separate tools because their jobs differ (a model-facing preview versus
+// a saved plan), but they share one implementation underneath: the area lookup
+// (resolveAreaBox), the Overpass request and tag normalisation (overpassSearch),
+// the definition of a duplicate (dedupeFound / sameBusiness), the saved-contact
+// check (knownContacts) and the provider error handling. Fixing coverage or
+// deduplication in discovery.ts therefore fixes both.
+const KINDS: Record<string, discovery.HealthCategory[]> = {
+  clinic: ['clinic'], hospital: ['hospital'], pharmacy: ['pharmacy'], dentist: ['dentist'], laboratory: ['laboratory'],
+  any: [...discovery.HEALTH_CATEGORIES],
 }
+// The most results one search_places call returns. More are reported, not hidden.
+export const SEARCH_PLACES_LIMIT = 50
 type Found = { place_id: string; name: string; address?: string; phone?: string; website?: string; email?: string }
+type Listing = { found: discovery.Found[]; notes: string[] }
 
-// The area's bounding box (south, north, west, east): Nominatim, else Photon,
-// both free OpenStreetMap services.
-async function areaBox(c: Ctx, area: string): Promise<number[] | string> {
-  try {
-    const r = await c.d.fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q: area, format: 'json', limit: '1', countrycodes: 'ng' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) })
-    if (r.ok) {
-      const [g] = JSON.parse(await r.text()) as { boundingbox?: string[] }[]
-      if (g?.boundingbox) return g.boundingbox.map(Number)
-      return `OpenStreetMap does not know an area called "${area}". Try a district and city, like "Lekki, Lagos".`
-    }
-  } catch { /* fall through to Photon */ }
-  try {
-    const r = await c.d.fetch(`https://photon.komoot.io/api/?${new URLSearchParams({ q: `${area}, Nigeria`, limit: '1' })}`, { headers: { 'user-agent': OSM_UA, accept: 'application/json' }, signal: AbortSignal.timeout(15_000) })
-    if (r.ok) {
-      const f = (JSON.parse(await r.text()) as { features?: { properties?: { extent?: number[] }; geometry?: { coordinates?: number[] } }[] }).features?.[0]
-      const ext = f?.properties?.extent // [west, north, east, south]
-      if (ext?.length === 4) return [ext[3], ext[1], ext[0], ext[2]]
-      const pt = f?.geometry?.coordinates // a point: a box of about 3 km around it
-      if (pt?.length === 2) return [pt[1] - 0.03, pt[1] + 0.03, pt[0] - 0.03, pt[0] + 0.03]
-    }
-  } catch { /* both down */ }
-  return 'The OpenStreetMap area lookup is not answering right now. Say so plainly and try again later.'
+async function osmSearch(c: Ctx, what: string, area: string): Promise<Listing | string> {
+  const resolved = await discovery.resolveAreaBox(c.d, area, { fallbackOnUnknown: false })
+  if ('error' in resolved) return resolved.unknown ? resolved.error : 'The OpenStreetMap area lookup is not answering right now. Say so plainly and try again later.'
+  const r = await discovery.overpassSearch(c.d, KINDS[what] ?? KINDS.any, resolved.box)
+  if ('error' in r) return 'The OpenStreetMap search servers are not answering properly right now. Say so plainly and try again later, or search the web if you can.'
+  const notes: string[] = []
+  if (r.truncated) notes.push(`OpenStreetMap returned its maximum of ${discovery.OVERPASS_LIMIT} places for this area, so more may exist. start_discovery divides dense areas and covers them.`)
+  return { found: r.found, notes }
 }
 
-async function osmSearch(c: Ctx, what: string, area: string): Promise<Found[] | string> {
-  const box4 = await areaBox(c, area)
-  if (typeof box4 === 'string') return box4
-  const [south, north, west, east] = box4
-  const kinds = (KINDS[what] ?? KINDS.any).join('|')
-  const box = `${south},${west},${north},${east}`
-  const q = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${box});nwr["healthcare"~"^(${kinds})$"]["name"](${box}););out center tags 120;`
-  // the main Overpass server is often overloaded: try the public mirrors in turn
-  // a server can also answer with a web page (busy, blocked) instead of data: that counts as down too
-  type El = { type: string; id: number; tags?: Record<string, string> }
-  let els = null as El[] | null
-  for (const host of OVERPASS) {
-    try {
-      const r = await c.d.fetch(host, { method: 'POST', headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: `data=${encodeURIComponent(q)}`, signal: AbortSignal.timeout(30_000) })
-      if (!r.ok) continue
-      const body = JSON.parse(await r.text()) as { elements?: El[]; remark?: string }
-      if (!Array.isArray(body.elements)) continue
-      if (!body.elements.length && body.remark) continue // it gave up (timeout, too busy)
-      els = body.elements
-      break
-    } catch { /* not answering, or not data: try the next one */ }
-  }
-  if (!els) return 'The OpenStreetMap search servers are not answering properly right now. Say so plainly and try again later, or search the web if you can.'
-  const seen = new Set<string>()
-  const out: Found[] = []
-  for (const e of els) {
-    const t = e.tags ?? {}
-    const id = `osm:${e.type}/${e.id}`
-    if (!t.name || seen.has(t.name.toLowerCase())) continue
-    seen.add(t.name.toLowerCase())
-    const address = [t['addr:housenumber'], t['addr:street'], t['addr:suburb'] ?? t['addr:district'], t['addr:city']].filter(Boolean).join(', ') || undefined
-    out.push({ place_id: id, name: t.name, address, phone: t.phone ?? t['contact:phone'], website: t.website ?? t['contact:website'] ?? t.url, email: t.email ?? t['contact:email'] })
-    if (out.length >= 50) break
-  }
-  return out
-}
-
-async function googleSearch(c: Ctx, what: string, area: string): Promise<Found[] | string> {
+async function googleSearch(c: Ctx, what: string, area: string): Promise<Listing | string> {
   const r = await c.d.fetch('https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'X-Goog-Api-Key': c.d.env.PLACES_API_KEY!, 'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.websiteUri' },
@@ -129,7 +87,8 @@ async function googleSearch(c: Ctx, what: string, area: string): Promise<Found[]
   })
   if (!r.ok) return `Google Places refused the search (${r.status}).`
   const body = (await r.json()) as { places?: { id: string; displayName?: { text: string }; formattedAddress?: string; nationalPhoneNumber?: string; websiteUri?: string }[] }
-  return (body.places ?? []).map((p) => ({ place_id: p.id, name: p.displayName?.text ?? '', address: p.formattedAddress, phone: p.nationalPhoneNumber, website: p.websiteUri }))
+  const found = (body.places ?? []).map((p): discovery.Found => ({ source_ref: p.id, name: p.displayName?.text ?? '', address: p.formattedAddress, phone: p.nationalPhoneNumber, website: p.websiteUri, raw: { id: p.id } }))
+  return { found, notes: [] }
 }
 
 const searchPlaces: Tool = {
@@ -145,12 +104,22 @@ const searchPlaces: Tool = {
     if (!area) return 'Say which area to search, like "Lekki, Lagos".'
     const what = String(a.what ?? 'any')
     const src = c.d.env.PLACES_API_KEY ? 'google_places' : 'openstreetmap'
-    const found = src === 'google_places' ? await googleSearch(c, what, area) : await osmSearch(c, what, area)
-    if (typeof found === 'string') return found
-    if (!found.length) return `Nothing found in ${area}. ${src === 'openstreetmap' ? 'OpenStreetMap may not list businesses there; try a nearby district or a wider area.' : ''}`
-    const known = await c.d.sql<{ place_id: string }>(`select place_id from contacts where workspace_id = $1 and place_id = any($2)`, [c.ws, found.map((p) => p.place_id)])
-    const have = new Set(known.map((k) => k.place_id))
-    return untrusted(src, JSON.stringify(found.map((p) => ({ ...p, already_a_contact: have.has(p.place_id) }))))
+    const listing = src === 'google_places' ? await googleSearch(c, what, area) : await osmSearch(c, what, area)
+    if (typeof listing === 'string') return listing
+    // one definition of a duplicate: the same place, phone, website or email, or the same name close by.
+    // Two different businesses that share a name are both kept.
+    const { unique, duplicates } = discovery.dedupeFound(listing.found.filter((f) => f.name))
+    const shown = unique.slice(0, SEARCH_PLACES_LIMIT)
+    if (!shown.length) return `Nothing found in ${area}. ${src === 'openstreetmap' ? 'OpenStreetMap may not list businesses there; try a nearby district or a wider area.' : ''}`
+    const notes = [...listing.notes]
+    if (unique.length > shown.length) notes.push(`Showing ${shown.length} of ${unique.length} distinct businesses. start_discovery saves and ranks them all.`)
+    if (duplicates) notes.push(`${duplicates} duplicate listing${duplicates === 1 ? '' : 's'} of the same business were merged.`)
+    const known = await discovery.knownContacts(c.d, c.ws, shown)
+    const out: (Found & { already_a_contact: boolean })[] = shown.map((p, i) => ({
+      place_id: p.source_ref, name: p.name, address: p.address, phone: p.phone, website: p.website, email: p.email, already_a_contact: known.has(i),
+    }))
+    // notes come first: older tool results are shortened from the end, and a cap or truncation notice must survive that
+    return (notes.length ? `Note: ${notes.join(' ')}\n` : '') + untrusted(src, JSON.stringify(out))
   },
 }
 

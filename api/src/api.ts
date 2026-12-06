@@ -573,7 +573,7 @@ export function makeApi(w: Wiring) {
     if (!String(b.area ?? '').trim()) return c.json({ error: 'Say which area to search.' }, 400)
     const job = await discovery.createJob(d, w, {
       kind: 'dome', objective: String(b.objective ?? `Find health businesses in ${b.area}`), area: b.area,
-      categories: b.categories, max_total: b.max_total, grid: !!b.grid, run_id: null, idempotency_key: b.idempotency_key ?? null,
+      categories: b.categories, max_total: b.max_total, max_queries: b.max_queries, grid: !!b.grid, run_id: null, idempotency_key: b.idempotency_key ?? null,
     })
     if (b.advance !== false) await discovery.advanceJob(d, w, job.id, { maxQueries: num(b.queries, 2, 12) })
     return c.json(await discovery.jobDetail(d, w, job.id))
@@ -585,7 +585,9 @@ export function makeApi(w: Wiring) {
   app.post('/discovery/:id/advance', async (c) => {
     const d = c.get('d'), w = ws(c), id = Number(c.req.param('id'))
     const b = await c.req.json().catch(() => ({}))
-    const r = await discovery.advanceJob(d, w, id, { maxQueries: num(b.queries, 2, 12) })
+    // a person can buy more coverage explicitly; nothing raises the budget on its own
+    if (b.max_queries !== undefined) await discovery.extendBudget(d, w, id, b.max_queries)
+    const r = await discovery.advanceJob(d, w, id, { maxQueries: num(b.queries, 2, 12), concurrency: num(b.concurrency, 1, 3) })
     return c.json({ ...(await discovery.jobDetail(d, w, id)), result: { queries: r.queries, saved: r.saved, duplicates: r.duplicates, error: r.error ?? null } })
   })
   app.post('/discovery/:id/cancel', async (c) => {

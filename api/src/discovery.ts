@@ -1,6 +1,6 @@
 import type { Deps } from './env'
 import {
-  normaliseName, normaliseEmail, normaliseDomain, normalisePhone, phoneSyntax,
+  normaliseName, normaliseEmail, businessDomain, normalisePhone, phoneSyntax,
   emailVerification, websiteReachable,
 } from './verification'
 
@@ -43,6 +43,42 @@ const OVERPASS = [
 
 export type Query = { category: HealthCategory; area: string; box: [number, number, number, number] }
 
+// One entry of the persisted query plan. The plan is the job's complete,
+// bounded list of questions; nothing is dropped from it. Every entry ends in
+// exactly one explicit state, so a person can always see what was and was not
+// asked and why.
+//   pending  not yet answered (or failed and still has attempts left)
+//   done     answered and its results persisted
+//   split    answered, but the answer hit the provider's result limit, so the
+//            area was divided into four sub-queries appended to the plan
+//   failed   gave up after MAX_ATTEMPTS provider failures
+//   deferred deliberately not run: query budget or max_total reached
+export type PlanStatus = 'pending' | 'done' | 'split' | 'failed' | 'deferred'
+export type PlanEntry = Query & {
+  id: string
+  tile?: string
+  depth: number
+  parent?: string
+  status: PlanStatus
+  attempts: number
+  error?: string
+  reason?: string
+  found?: number
+  inserted?: number
+  truncated?: boolean
+}
+
+// Plan and execution limits. All are explicit so cost stays bounded.
+export const OVERPASS_LIMIT = 200          // elements one Overpass query may return before it counts as truncated
+export const MAX_SPLIT_DEPTH = 2           // a dense tile may be divided at most twice (up to 16 sub-tiles)
+export const MAX_ATTEMPTS = 3              // provider attempts per plan entry before it is reported as failed
+export const PLAN_HARD_CAP = 400           // absolute ceiling on plan entries, including adaptive splits
+export const DEFAULT_QUERY_BUDGET = 60     // provider requests per job unless the job says otherwise
+export const MAX_QUERY_BUDGET = 120        // ceiling on a job's request budget
+export const MAX_QUERIES_PER_ADVANCE = 12  // requests in one invocation (Worker subrequest and time limits)
+export const MAX_CONCURRENCY = 3
+const LEASE_MS = 90_000
+
 export type Job = {
   id: number
   workspace_id: string
@@ -53,7 +89,7 @@ export type Job = {
   categories: HealthCategory[]
   status: string
   query_matrix: Query[]
-  cursor: { next?: number; box?: number[]; provider?: string }
+  cursor: { next?: number; box?: number[]; provider?: string; max_total?: number; grid?: boolean; max_queries?: number; resolve_attempts?: number }
   stats: Record<string, unknown>
   error: string | null
 }
@@ -97,7 +133,14 @@ export function clampMaxTotal(raw: unknown): number {
 
 // The area's bounding box [south, north, west, east]: Nominatim first, Photon
 // second. Both are free OpenStreetMap services.
-export async function resolveAreaBox(d: Deps, area: string): Promise<{ box: [number, number, number, number]; provider: string; label?: string } | { error: string }> {
+export function clampQueryBudget(raw: unknown): number {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_QUERY_BUDGET
+  return Math.min(Math.floor(n), MAX_QUERY_BUDGET)
+}
+
+export async function resolveAreaBox(d: Deps, area: string, opts: { fallbackOnUnknown?: boolean } = {}): Promise<{ box: [number, number, number, number]; provider: string; label?: string } | { error: string; unknown?: boolean }> {
+  const fallbackOnUnknown = opts.fallbackOnUnknown !== false
   const q = String(area ?? '').trim()
   if (!q) return { error: 'Say which area to search, like "Lekki, Lagos".' }
   try {
@@ -111,6 +154,8 @@ export async function resolveAreaBox(d: Deps, area: string): Promise<{ box: [num
         const [s, n, w, e] = g.boundingbox.map(Number)
         if ([s, n, w, e].every(Number.isFinite)) return { box: [s, n, w, e], provider: 'nominatim', label: g.display_name }
       }
+      // Nominatim answered and does not know the place
+      if (!fallbackOnUnknown) return { error: `OpenStreetMap does not know an area called "${q}". Try a district and city, like "Lekki, Lagos".`, unknown: true }
     }
   } catch { /* fall through to Photon */ }
   try {
@@ -129,9 +174,9 @@ export async function resolveAreaBox(d: Deps, area: string): Promise<{ box: [num
   return { error: 'The OpenStreetMap area lookup is not answering right now. Try again later, or name a district and city.' }
 }
 
-// Split a dense box into four tiles at the midpoint. Labels are stable so a
-// resumed job asks the same questions.
-function tiles(box: [number, number, number, number]): { label: string; box: [number, number, number, number] }[] {
+// Split a box into four tiles at the midpoint. Labels are stable so a resumed
+// job asks the same questions.
+export function tiles(box: [number, number, number, number]): { label: string; box: [number, number, number, number] }[] {
   const [s, n, w, e] = box
   const midLat = (s + n) / 2, midLng = (w + e) / 2
   return [
@@ -142,11 +187,47 @@ function tiles(box: [number, number, number, number]): { label: string; box: [nu
   ]
 }
 
-export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false): Query[] {
-  const out: Query[] = []
-  const areas = grid ? tiles(box).map((t) => ({ label: `${area} (${t.label})`, box: t.box })) : [{ label: area, box }]
-  for (const a of areas) for (const category of categories) out.push({ category, area: a.label, box: a.box })
-  return out.slice(0, 12)
+// The complete query plan: every requested category for every tile, never
+// truncated. Ordering is fair by construction: tile t asks category
+// (round + t) mod C in each round, so any prefix of the plan touches every tile
+// and as many different categories as possible. A run that stops early (budget,
+// provider outage) therefore leaves an even gap, not a missing category or a
+// missing corner of the map. The order is deterministic, so a resumed job asks
+// the same questions in the same order.
+export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false): PlanEntry[] {
+  const cats = [...new Set(categories)]
+  const areas = grid ? tiles(box).map((t) => ({ label: `${area} (${t.label})`, tile: t.label, box: t.box })) : [{ label: area, tile: undefined as string | undefined, box }]
+  const out: PlanEntry[] = []
+  for (let round = 0; round < cats.length; round++) {
+    for (let t = 0; t < areas.length; t++) {
+      const category = cats[(round + t) % cats.length]
+      out.push({ id: `q${out.length}`, category, area: areas[t].label, box: areas[t].box, tile: areas[t].tile, depth: 0, status: 'pending', attempts: 0 })
+    }
+  }
+  return out
+}
+
+// Plans stored before this version have no per-entry state: entries before the
+// cursor were answered, the rest were not. Normalising on load lets a job that
+// was in flight continue instead of restarting.
+export function normalisePlan(raw: unknown, next = 0): PlanEntry[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((e: any, i) => ({
+    ...e,
+    id: e.id ?? `q${i}`,
+    depth: Number.isFinite(e.depth) ? e.depth : 0,
+    attempts: Number.isFinite(e.attempts) ? e.attempts : 0,
+    status: (['pending', 'done', 'split', 'failed', 'deferred'] as const).includes(e.status) ? e.status : i < next ? 'done' : 'pending',
+  }))
+}
+
+export function planSummary(plan: PlanEntry[]) {
+  const n = (st: PlanStatus) => plan.filter((e) => e.status === st).length
+  return {
+    total: plan.length, pending: n('pending'), done: n('done'), split: n('split'), failed: n('failed'), deferred: n('deferred'),
+    truncated: plan.filter((e) => e.truncated).length,
+    complete: plan.length > 0 && plan.every((e) => (e.status === 'done' && !e.truncated) || e.status === 'split'),
+  }
 }
 
 // --- OpenStreetMap ---------------------------------------------------------
@@ -162,11 +243,21 @@ const KIND_RE: Record<HealthCategory, string> = {
 
 type Element = { type: string; id: number; lat?: number; lon?: number; center?: { lat?: number; lon?: number }; tags?: Record<string, string> }
 
-export async function overpassSearch(d: Deps, category: HealthCategory, box: [number, number, number, number]): Promise<{ found: Found[]; provider: string } | { error: string }> {
+// The one Overpass implementation. Discovery jobs and the legacy search_places
+// tool both call it, so provider order, the operator mirror, error handling,
+// normalisation of OSM tags and the result limit are the same in both.
+export async function overpassSearch(
+  d: Deps,
+  category: HealthCategory | HealthCategory[],
+  box: [number, number, number, number],
+  opts: { limit?: number } = {},
+): Promise<{ found: Found[]; provider: string; truncated: boolean } | { error: string }> {
   const [south, north, west, east] = box
-  const kinds = KIND_RE[category]
+  const limit = opts.limit ?? OVERPASS_LIMIT
+  const cats = Array.isArray(category) ? category : [category]
+  const kinds = [...new Set(cats.flatMap((c) => KIND_RE[c].split('|')))].join('|')
   const b = `${south},${west},${north},${east}`
-  const query = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${b});nwr["healthcare"~"^(${kinds})$"]["name"](${b}););out center tags 120;`
+  const query = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${b});nwr["healthcare"~"^(${kinds})$"]["name"](${b}););out center tags ${limit};`
   let elements: Element[] | null = null
   let provider = ''
   // An operator can point discovery at a working mirror without a deploy.
@@ -180,7 +271,7 @@ export async function overpassSearch(d: Deps, category: HealthCategory, box: [nu
         signal: AbortSignal.timeout(30_000),
       })
       if (!r.ok) continue
-      const body = (await r.json()) as { elements?: Element[]; remark?: string }
+      const body = JSON.parse(await r.text()) as { elements?: Element[]; remark?: string }
       if (!Array.isArray(body.elements)) continue
       if (!body.elements.length && body.remark) continue // gave up: busy or timed out
       elements = body.elements
@@ -208,7 +299,126 @@ export async function overpassSearch(d: Deps, category: HealthCategory, box: [nu
       raw: { type: e.type, id: e.id, tags: t },
     })
   }
-  return { found, provider }
+  // The server returns at most `limit` elements. Reaching it means there may be
+  // more in this box than we were given.
+  return { found, provider, truncated: elements.length >= limit }
+}
+
+// --- one definition of "the same business" ---------------------------------
+//
+// Used by the discovery engine (against saved contacts) and by search_places
+// (within one result set and against saved contacts). Merging two different
+// businesses is worse than keeping a duplicate, so the rules are conservative:
+//  * an exact provider id (OSM element, Google place) is the same place;
+//  * a shared email, phone or website domain counts only when the names are
+//    compatible (equal, or one contains the other), because chains and
+//    switchboards share them across branches;
+//  * a shared social page or free mailbox domain is never an identity;
+//  * the same name counts only when the area matches, or when both records
+//    have coordinates that are close together.
+// Two same-name records with no area and no coordinates are kept apart.
+
+export type MatchKey = {
+  place?: string | null
+  email: string | null
+  domain: string | null
+  phone: string | null
+  name: string | null
+  area: string
+  lat?: number | null
+  lng?: number | null
+}
+
+export function matchKey(c: { source_ref?: string | null; place_id?: string | null; name?: string | null; email?: string | null; phone?: string | null; website?: string | null; area?: string | null; address?: string | null; lat?: number | null; lng?: number | null }): MatchKey {
+  const email = normaliseEmail(c.email)
+  return {
+    place: c.place_id ?? c.source_ref ?? null,
+    email,
+    domain: businessDomain(c.website) ?? (email ? businessDomain(email.split('@')[1]) : null),
+    phone: normalisePhone(c.phone),
+    name: normaliseName(c.name),
+    area: String(c.area ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(),
+    lat: c.lat ?? null,
+    lng: c.lng ?? null,
+  }
+}
+
+export function nameCompatible(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a]
+  return short.length >= 6 && long.includes(short)
+}
+
+const NEAR = 0.0014   // about 150 m
+const SAME_AREA = 0.01 // about 1 km: same-named places farther apart are different places
+const have = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n)
+function apart(a: MatchKey, b: MatchKey): number | null {
+  if (!have(a.lat) || !have(a.lng) || !have(b.lat) || !have(b.lng)) return null
+  return Math.max(Math.abs(a.lat - b.lat), Math.abs(a.lng - b.lng))
+}
+
+export type MatchReason = 'place' | 'email' | 'domain' | 'phone' | 'name_area' | 'name_near'
+const RANK: MatchReason[] = ['place', 'email', 'domain', 'phone', 'name_area', 'name_near']
+
+export function sameBusiness(a: MatchKey, b: MatchKey): MatchReason | null {
+  if (a.place && b.place && a.place === b.place) return 'place'
+  const dist = apart(a, b)
+  const compatible = nameCompatible(a.name, b.name) || (dist !== null && dist <= NEAR && !!a.name && !!b.name && a.name === b.name)
+  if (a.email && a.email === b.email && compatible) return 'email'
+  if (a.domain && a.domain === b.domain && compatible) return 'domain'
+  if (a.phone && a.phone === b.phone && compatible) return 'phone'
+  if (a.name && a.name === b.name) {
+    if (dist !== null && dist <= NEAR) return 'name_near'
+    if (a.area && a.area === b.area && (dist === null || dist <= SAME_AREA)) return 'name_area'
+  }
+  return null
+}
+
+// The best match among already-known records, by the strength of the reason.
+export function bestMatch<T extends { key: MatchKey }>(rows: T[], k: MatchKey): { row: T; by: MatchReason } | null {
+  let best: { row: T; by: MatchReason } | null = null
+  for (const row of rows) {
+    const by = sameBusiness(k, row.key)
+    if (by && (!best || RANK.indexOf(by) < RANK.indexOf(best.by))) best = { row, by }
+  }
+  return best
+}
+
+// Drop true duplicates from one provider result set, keeping the first of each
+// group. Different businesses that merely share a name are kept.
+export function dedupeFound(items: Found[]): { unique: Found[]; duplicates: number } {
+  const unique: { f: Found; key: MatchKey }[] = []
+  let duplicates = 0
+  for (const f of items) {
+    const key = matchKey(f)
+    if (unique.some((u) => sameBusiness(key, u.key))) { duplicates++; continue }
+    unique.push({ f, key })
+  }
+  return { unique: unique.map((u) => u.f), duplicates }
+}
+
+// Saved contacts that match each found record, in one round trip (the Worker
+// has a small subrequest allowance, so this must not be one query per record).
+export async function knownContacts(d: Deps, ws: string, found: Found[]): Promise<Map<number, number>> {
+  const keys = found.map(matchKey)
+  const places = keys.map((k) => k.place).filter((x): x is string => !!x)
+  const emails = keys.map((k) => k.email).filter((x): x is string => !!x)
+  const domains = keys.map((k) => k.domain).filter((x): x is string => !!x)
+  const phones = keys.map((k) => k.phone).filter((x): x is string => !!x)
+  const names = keys.map((k) => k.name).filter((x): x is string => !!x)
+  const rows = await d.sql<{ id: number; place_id: string | null; email: string | null; normalised_domain: string | null; normalised_phone: string | null; normalised_name: string | null; area: string | null; lat: number | null; lng: number | null }>(
+    `select c.id, c.place_id, c.email, c.normalised_domain, c.normalised_phone, c.normalised_name, c.area, dc.lat, dc.lng
+       from contacts c
+       left join lateral (select lat, lng from discovery_candidates x where x.contact_id = c.id and x.lat is not null order by x.id limit 1) dc on true
+      where c.workspace_id = $1 and (c.place_id = any($2) or lower(c.email) = any($3) or c.normalised_domain = any($4) or c.normalised_phone = any($5) or c.normalised_name = any($6))
+      limit 500`, [ws, places, emails, domains, phones, names])
+  const known = rows.map((r) => ({ id: Number(r.id), key: {
+    place: r.place_id, email: normaliseEmail(r.email), domain: businessDomain(r.normalised_domain), phone: r.normalised_phone, name: r.normalised_name,
+    area: String(r.area ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), lat: r.lat, lng: r.lng } as MatchKey }))
+  const out = new Map<number, number>()
+  keys.forEach((k, i) => { const m = bestMatch(known, k); if (m) out.set(i, m.row.id) })
+  return out
 }
 
 // --- jobs ------------------------------------------------------------------
@@ -219,6 +429,7 @@ export async function createJob(d: Deps, ws: string, input: {
   area: string
   categories?: unknown
   max_total?: unknown
+  max_queries?: unknown
   grid?: boolean
   run_id?: number | null
   idempotency_key?: string | null
@@ -237,7 +448,7 @@ export async function createJob(d: Deps, ws: string, input: {
      values ($1, $2, $3, $4, $5, $6::jsonb, 'queued', $7::jsonb, $8::jsonb, $9)
      returning *`,
     [ws, input.run_id ?? null, input.kind, objective, area, JSON.stringify(categories),
-      JSON.stringify({ next: 0, max_total: clampMaxTotal(input.max_total), grid: !!input.grid }),
+      JSON.stringify({ next: 0, max_total: clampMaxTotal(input.max_total), grid: !!input.grid, max_queries: clampQueryBudget(input.max_queries) }),
       JSON.stringify({ raw: 0, duplicates: 0, saved: 0, queries_done: 0, queries_total: 0, failed_queries: [], ambiguous: 0, excluded: 0 }), key])
   return row
 }
@@ -247,77 +458,101 @@ async function loadJob(d: Deps, ws: string, jobId: number): Promise<Job | null> 
   return j ?? null
 }
 
-async function saveJob(d: Deps, ws: string, job: Job): Promise<void> {
-  await d.sql(
+// Raised when this worker no longer owns the job: it was cancelled, or its
+// lease expired and another worker took over. The stale worker stops without
+// writing anything further.
+class LeaseLost extends Error {}
+
+// Take the job for one advance. Succeeds only if nobody else holds an unexpired
+// lease. A worker that crashed leaves a lease that simply expires.
+async function claimJob(d: Deps, ws: string, jobId: number, owner: string): Promise<boolean> {
+  const now = d.now()
+  const rows = await d.sql(
+    `update discovery_jobs set lease_owner = $3, lease_until = $4::timestamptz
+      where workspace_id = $1 and id = $2 and status in ('queued', 'running', 'paused')
+        and (lease_until is null or lease_until < $5::timestamptz or lease_owner = $3)
+      returning id`, [ws, jobId, owner, new Date(now.getTime() + LEASE_MS), now])
+  return rows.length > 0
+}
+
+async function releaseJob(d: Deps, ws: string, jobId: number, owner: string): Promise<void> {
+  await d.sql(`update discovery_jobs set lease_owner = null, lease_until = null where workspace_id = $1 and id = $2 and lease_owner = $3`, [ws, jobId, owner])
+}
+
+// Every write is fenced by the lease and renews it (this is the heartbeat). A
+// write that matches no row means the job was cancelled or taken over.
+async function saveJob(d: Deps, ws: string, job: Job, owner: string, release = false): Promise<void> {
+  const now = d.now()
+  const rows = await d.sql(
     `update discovery_jobs set status = $3, query_matrix = $4::jsonb, cursor = $5::jsonb, stats = $6::jsonb,
             error = $7, updated_at = $8::timestamptz,
+            lease_owner = case when $10 then null else lease_owner end,
+            lease_until = case when $10 then null else $9::timestamptz end,
             started_at = coalesce(started_at, case when $3 = 'running' then $8::timestamptz end),
             finished_at = case when $3 in ('done', 'failed', 'cancelled') then coalesce(finished_at, $8::timestamptz) else finished_at end
-      where workspace_id = $1 and id = $2`,
-    [ws, job.id, job.status, JSON.stringify(job.query_matrix), JSON.stringify(job.cursor), JSON.stringify(job.stats), job.error, d.now()])
+      where workspace_id = $1 and id = $2 and lease_owner = $11 and status <> 'cancelled'
+      returning id`,
+    [ws, job.id, job.status, JSON.stringify(job.query_matrix), JSON.stringify(job.cursor), JSON.stringify(job.stats), job.error, now,
+      new Date(now.getTime() + LEASE_MS), release, owner])
+  if (!rows.length) throw new LeaseLost()
 }
 
 // --- persistence -----------------------------------------------------------
 
 function normaliseCandidate(c: { name?: string | null; email?: string | null; phone?: string | null; website?: string | null; area?: string | null; address?: string | null; source_ref?: string | null }) {
-  const email = normaliseEmail(c.email)
-  const domain = normaliseDomain(c.website ?? (email ? email.split('@')[1] : null))
-  const phone = normalisePhone(c.phone)
-  const name = normaliseName(c.name)
-  const area = String(c.area ?? c.address ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const k = matchKey(c)
   // Strongest available signal first. Name plus area is the weakest, and only
-  // merges within the same area.
+  // merges within the same area. A social page or free mailbox is not a key.
   const dedupe_key = c.source_ref ? `ref:${c.source_ref}`
-    : email ? `email:${email}`
-      : domain ? `domain:${domain}`
-        : phone ? `phone:${phone}`
-          : name ? `name:${name}|${area}` : null
-  return { email, domain, phone, name, area, dedupe_key }
+    : k.email ? `email:${k.email}`
+      : k.domain ? `domain:${k.domain}`
+        : k.phone ? `phone:${k.phone}`
+          : k.name ? `name:${k.name}|${k.area}` : null
+  return { email: k.email, domain: k.domain, phone: k.phone, name: k.name, area: k.area, dedupe_key }
 }
 
 async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ saved: number; duplicates: number; ambiguous: number }> {
   const rows = await d.sql<{
     id: number; source: string; source_ref: string | null; name: string | null; address: string | null; area: string | null
-    phone: string | null; website: string | null; email: string | null; normalised_name: string | null
-    normalised_domain: string | null; normalised_phone: string | null; dedupe_key: string | null; raw: Record<string, unknown>
+    phone: string | null; website: string | null; email: string | null; lat: number | null; lng: number | null
+    normalised_name: string | null; normalised_domain: string | null; normalised_phone: string | null; dedupe_key: string | null; raw: Record<string, unknown>
   }>(
-    `select id, source, source_ref, name, address, area, phone, website, email,
+    `select id, source, source_ref, name, address, area, phone, website, email, lat, lng,
             normalised_name, normalised_domain, normalised_phone, dedupe_key, raw
        from discovery_candidates where workspace_id = $1 and job_id = $2 and status = 'new'
       order by id limit $3`, [ws, job.id, limit])
   let saved = 0, duplicates = 0, ambiguous = 0
   for (const c of rows) {
-    const email = normaliseEmail(c.email)
-    const domain = normaliseDomain(c.website ?? (email ? email.split('@')[1] : null))
-    const phone = normalisePhone(c.phone)
-    const name = normaliseName(c.name)
-    const areaKey = String(c.area ?? c.address ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const k = matchKey(c)
     const place = c.source === 'osm' || c.source === 'google' ? c.source_ref : null
 
-    // Exact matches only. A name match in a different area is not a merge.
-    const [match] = await d.sql<{ id: number; area: string | null; normalised_name: string | null }>(
-      `select id, area, normalised_name from contacts
-        where workspace_id = $1 and (
-          ($2::text is not null and place_id = $2) or
-          ($3::text is not null and lower(email) = $3) or
-          ($4::text is not null and normalised_domain = $4) or
-          ($5::text is not null and normalised_phone = $5) or
-          ($6::text is not null and normalised_name = $6 and lower(coalesce(area, '')) = $7)
-        ) order by (place_id = $2) desc nulls last, id limit 1`,
-      [ws, place, email, domain, phone, name, String(c.area ?? '').toLowerCase()])
+    // Saved contacts that share any key with this candidate; the shared
+    // matcher decides which, if any, is the same business.
+    const known = await d.sql<{ id: number; place_id: string | null; email: string | null; normalised_domain: string | null; normalised_phone: string | null; normalised_name: string | null; area: string | null; lat: number | null; lng: number | null }>(
+      `select c.id, c.place_id, c.email, c.normalised_domain, c.normalised_phone, c.normalised_name, c.area, dc.lat, dc.lng
+         from contacts c
+         left join lateral (select lat, lng from discovery_candidates x where x.contact_id = c.id and x.lat is not null order by x.id limit 1) dc on true
+        where c.workspace_id = $1 and (
+          ($2::text is not null and c.place_id = $2) or
+          ($3::text is not null and lower(c.email) = $3) or
+          ($4::text is not null and c.normalised_domain = $4) or
+          ($5::text is not null and c.normalised_phone = $5) or
+          ($6::text is not null and c.normalised_name = $6)
+        ) order by c.id limit 100`,
+      [ws, place, k.email, k.domain, k.phone, k.name])
+    const match = bestMatch(known.map((r) => ({ id: Number(r.id), key: {
+      place: r.place_id, email: normaliseEmail(r.email), domain: businessDomain(r.normalised_domain), phone: r.normalised_phone, name: r.normalised_name,
+      area: String(r.area ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), lat: r.lat, lng: r.lng } as MatchKey })), { ...k, place })
     if (match) {
-      await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, match.id, d.now()])
+      await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, match.row.id, d.now()])
       duplicates++
       continue
     }
-    // same normalised name, different area: keep both and flag the ambiguity
-    if (name) {
-      const [other] = await d.sql(`select 1 from contacts where workspace_id = $1 and normalised_name = $2 limit 1`, [ws, name])
-      if (other) ambiguous++
-    }
+    // Same normalised name but not provably the same place: keep both and flag it.
+    if (k.name && known.some((r) => r.normalised_name === k.name)) ambiguous++
     const status = {
-      email: email ? 'syntax_valid' : 'unknown',
-      phone: phone ? 'syntax_valid' : 'unknown',
+      email: k.email ? 'syntax_valid' : 'unknown',
+      phone: k.phone ? 'syntax_valid' : 'unknown',
       website: c.website ? 'found' : 'unknown',
     }
     const inserted = await d.sql<{ id: number }>(
@@ -325,23 +560,21 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
                              normalised_name, normalised_domain, normalised_phone, email_status, phone_status, website_status, discovery_job_id)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        on conflict do nothing returning id`,
-      [ws, String(c.name ?? 'Unknown business').slice(0, 200), email, email ? c.source : null, c.phone ?? null, c.area ?? c.address ?? null,
-        c.website ?? null, place, c.source, name, domain, phone, status.email, status.phone, status.website, job.id])
-    let contactId: number
+      [ws, String(c.name ?? 'Unknown business').slice(0, 200), k.email, k.email ? c.source : null, c.phone ?? null, c.area ?? c.address ?? null,
+        c.website ?? null, place, c.source, k.name, k.domain, k.phone, status.email, status.phone, status.website, job.id])
     if (!inserted.length) {
+      // a unique index (same email or place id) refused it: that contact exists
       const [ex] = await d.sql<{ id: number }>(
         `select id from contacts where workspace_id = $1 and (($2::text is not null and lower(email) = $2) or ($3::text is not null and place_id = $3)) limit 1`,
-        [ws, email, place])
-      if (!ex) { duplicates++; continue }
-      contactId = ex.id
-      await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, contactId, d.now()])
+        [ws, k.email, place])
+      if (ex) await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, ex.id, d.now()])
       duplicates++
       continue
     }
-    contactId = inserted[0].id
+    const contactId = inserted[0].id
     await d.sql(`update discovery_candidates set contact_id = $3, status = 'saved', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, contactId, d.now()])
     const evidence: [string, string | null][] = [
-      ['business', c.name], ['email', email], ['phone', c.phone], ['website', c.website], ['address', c.area ?? c.address],
+      ['business', c.name], ['email', k.email], ['phone', c.phone], ['website', c.website], ['address', c.area ?? c.address],
     ]
     for (const [field, value] of evidence) {
       if (!value) continue
@@ -442,95 +675,289 @@ export type AdvanceResult = {
   error?: string
 }
 
-export async function advanceJob(d: Deps, ws: string, jobId: number, opts: { maxQueries?: number; maxPromote?: number; maxVerify?: number } = {}): Promise<AdvanceResult> {
+const empty = (job: Job, error?: string): AdvanceResult => ({ job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0, error })
+const clamp = (n: unknown, lo: number, hi: number, dflt: number) => { const v = Number(n); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.floor(v))) : dflt }
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+export type AdvanceOptions = {
+  maxQueries?: number      // provider requests in this call (1..12)
+  maxPromote?: number
+  maxVerify?: number
+  concurrency?: number     // simultaneous provider requests (1..3, default 1)
+  minIntervalMs?: number   // minimum gap between request starts (default env or 1000)
+}
+
+// Advance one discovery job by a bounded amount of work, then stop. Safe to
+// call repeatedly, from the API, an agent tool, or the cron: the lease means
+// two callers never advance the same job at once, and every step is persisted
+// before the next so an interrupted call loses nothing.
+export async function advanceJob(d: Deps, ws: string, jobId: number, opts: AdvanceOptions = {}): Promise<AdvanceResult> {
   const job = await loadJob(d, ws, jobId)
   if (!job) throw new Error('No such discovery job.')
-  if (job.status === 'cancelled') return { job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0, error: 'This job was cancelled.' }
-  if (job.status === 'failed') return { job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0, error: job.error ?? 'This job failed.' }
-  if (job.status === 'done') return { job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0 }
+  if (job.status === 'cancelled') return empty(job, 'This job was cancelled.')
+  if (job.status === 'failed') return empty(job, job.error ?? 'This job failed.')
+  if (job.status === 'done') return empty(job)
 
+  const owner = crypto.randomUUID()
+  if (!(await claimJob(d, ws, jobId, owner))) return empty(job, 'Another worker is already advancing this job. Try again shortly.')
+  try {
+    return await advanceClaimed(d, ws, jobId, owner, opts)
+  } catch (e) {
+    if (e instanceof LeaseLost) {
+      const now = await loadJob(d, ws, jobId)
+      return empty(now ?? job, now?.status === 'cancelled' ? 'This job was cancelled.' : 'Another worker took over this job; this call stopped without writing.')
+    }
+    await releaseJob(d, ws, jobId, owner).catch(() => {})
+    throw e
+  }
+}
+
+async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string, opts: AdvanceOptions): Promise<AdvanceResult> {
+  const job = (await loadJob(d, ws, jobId))!
   const stats = { ...(job.stats ?? {}) } as Record<string, any>
   stats.failed_queries = Array.isArray(stats.failed_queries) ? stats.failed_queries : []
-  const maxTotal = clampMaxTotal((job.cursor as any)?.max_total)
-  const grid = !!(job.cursor as any)?.grid
-  let matrix = Array.isArray(job.query_matrix) ? job.query_matrix : []
-  let cursor = { ...(job.cursor ?? {}) } as Record<string, any>
+  const cursor = { ...(job.cursor ?? {}) } as Record<string, any>
+  const maxTotal = clampMaxTotal(cursor.max_total)
+  const grid = !!cursor.grid
+  const budget = clampQueryBudget(cursor.max_queries)
+  let plan = normalisePlan(job.query_matrix, Number(cursor.next ?? 0))
   let error: string | undefined
+  job.error = null
 
-  // Stage 01: resolve the area once, then build the matrix.
-  if (!matrix.length) {
+  // Stage 01: resolve the area once and persist the complete plan before
+  // asking the provider anything. A flaky geocoder is retried across calls
+  // instead of failing the job on the first miss.
+  if (!plan.length) {
     const resolved = await resolveAreaBox(d, job.area)
     if ('error' in resolved) {
-      job.status = 'failed'
-      job.error = resolved.error
+      cursor.resolve_attempts = Number(cursor.resolve_attempts ?? 0) + 1
       stats.failed_queries.push({ area: job.area, error: resolved.error })
-      await saveJob(d, ws, job)
-      return { job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0, error: resolved.error }
+      job.cursor = cursor as Job['cursor']; job.stats = stats
+      if (Number(cursor.resolve_attempts) >= MAX_ATTEMPTS || (resolved as any).unknown) {
+        job.status = 'failed'; job.error = resolved.error
+      } else {
+        job.status = 'paused'; job.error = `${resolved.error} The job is paused and will be retried.`
+      }
+      await saveJob(d, ws, job, owner, true)
+      return empty(job, job.error)
     }
-    matrix = buildQueryMatrix(job.area, resolved.box, job.categories ?? parseCategories(job.categories), grid)
-    cursor = { ...cursor, next: 0, box: resolved.box, provider: resolved.provider }
-    if (!matrix.length) {
+    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid)
+    cursor.next = 0; cursor.box = resolved.box; cursor.provider = resolved.provider
+    if (!plan.length) {
       job.status = 'failed'; job.error = 'No queries to run.'
-      await saveJob(d, ws, job)
-      return { job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0, error: job.error }
+      await saveJob(d, ws, job, owner, true)
+      return empty(job, job.error)
     }
-    stats.queries_total = matrix.length
   }
 
   job.status = 'running'
-  job.query_matrix = matrix
-  job.cursor = cursor
+  job.query_matrix = plan
+  job.cursor = cursor as Job['cursor']
   job.stats = stats
-  await saveJob(d, ws, job)
+  const sync = () => { cursor.next = plan.filter((e) => e.status !== 'pending').length; Object.assign(stats, counts(plan)); job.query_matrix = plan }
+  sync()
+  await saveJob(d, ws, job, owner)
 
-  let queries = 0
-  const maxQueries = Math.max(1, Math.min(opts.maxQueries ?? 2, 12))
+  const perCall = clamp(opts.maxQueries ?? 2, 1, MAX_QUERIES_PER_ADVANCE, 2)
+  const concurrency = clamp(opts.concurrency ?? 1, 1, MAX_CONCURRENCY, 1)
+  const gap = Math.max(0, opts.minIntervalMs ?? Number(d.env.DISCOVERY_MIN_INTERVAL_MS ?? 1000))
+  let issued = 0, failuresInRow = 0
+  const triedThisCall = new Set<string>() // a failed query waits for a later call; it is not hammered
+  let nextSlot = 0
+  const slot = async () => { // rate limit: request starts are at least `gap` apart
+    const now = Date.now(), at = Math.max(now, nextSlot)
+    nextSlot = at + gap
+    if (at > now) await sleep(at - now)
+  }
 
-  // Stage 02: ask each query and persist every element before the next.
-  while (queries < maxQueries && (cursor.next ?? 0) < matrix.length && Number(stats.saved ?? 0) < maxTotal) {
-    const q = matrix[cursor.next]
-    const result = await overpassSearch(d, q.category, q.box)
-    queries++
-    if ('error' in result) {
-      stats.failed_queries.push({ category: q.category, area: q.area, error: result.error })
-      error = `${result.error} The job is paused and can be resumed.`
-      break
-    }
-    let inserted = 0
-    for (const f of result.found) {
-      const n = normaliseCandidate(f)
-      const rows = await d.sql<{ id: number }>(
+  // Stage 02: ask the pending entries, untried ones before retries so one
+  // failing query cannot block the rest. Results are persisted in plan order
+  // after each small batch.
+  while (issued < perCall && Number(stats.requests ?? 0) < budget && Number(stats.saved ?? 0) < maxTotal) {
+    const pending = plan.map((e, i) => ({ e, i })).filter((x) => x.e.status === 'pending' && !triedThisCall.has(x.e.id))
+      .sort((x, y) => x.e.attempts - y.e.attempts || x.i - y.i)
+    if (!pending.length) break
+    const n = Math.min(concurrency, perCall - issued, budget - Number(stats.requests ?? 0), pending.length)
+    const batch = pending.slice(0, n).map((x) => x.e)
+    const results = await Promise.all(batch.map(async (q) => { await slot(); return overpassSearch(d, q.category, q.box) }))
+    issued += batch.length
+    for (const q of batch) triedThisCall.add(q.id)
+    stats.requests = Number(stats.requests ?? 0) + batch.length
+
+    for (let bi = 0; bi < batch.length; bi++) {
+      const q = batch[bi], result = results[bi]
+      if ('error' in result) {
+        q.attempts++
+        q.error = result.error
+        stats.provider_failures = Number(stats.provider_failures ?? 0) + 1
+        stats.failed_queries = [...stats.failed_queries, { id: q.id, category: q.category, area: q.area, attempt: q.attempts, error: result.error }].slice(-50)
+        if (q.attempts >= MAX_ATTEMPTS) { q.status = 'failed'; q.reason = 'provider_failed' }
+        failuresInRow++
+        error = `${result.error} The job is paused and can be resumed.`
+        continue
+      }
+      failuresInRow = 0
+      delete q.error
+      // one statement for the whole answer: each SQL call is a Worker subrequest,
+      // and a dense answer can hold 200 places
+      const rowsIn = result.found.map((f) => {
+        const nk = normaliseCandidate(f)
+        return { source_ref: f.source_ref, raw: f.raw, name: f.name, address: f.address ?? null, area: f.area ?? null, phone: f.phone ?? null,
+          website: f.website ?? null, email: f.email ?? null, lat: f.lat ?? null, lng: f.lng ?? null,
+          normalised_name: nk.name, normalised_domain: nk.domain, normalised_phone: nk.phone, dedupe_key: nk.dedupe_key }
+      })
+      const added = rowsIn.length ? await d.sql<{ id: number }>(
         `insert into discovery_candidates (workspace_id, job_id, source, source_ref, raw, name, address, area, phone, website, email, lat, lng,
-                                           normalised_name, normalised_domain, normalised_phone, dedupe_key)
-         values ($1, $2, 'osm', $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                                           normalised_name, normalised_domain, normalised_phone, dedupe_key, query_id)
+         select $1, $2, 'osm', x.source_ref, x.raw, x.name, x.address, x.area, x.phone, x.website, x.email, x.lat, x.lng,
+                x.normalised_name, x.normalised_domain, x.normalised_phone, x.dedupe_key, $4
+           from jsonb_to_recordset($3::jsonb) as x(source_ref text, raw jsonb, name text, address text, area text, phone text, website text, email text,
+                                                   lat double precision, lng double precision, normalised_name text, normalised_domain text, normalised_phone text, dedupe_key text)
          on conflict (job_id, source, source_ref) where source_ref is not null do nothing returning id`,
-        [ws, job.id, f.source_ref, JSON.stringify(f.raw), f.name, f.address ?? null, f.area ?? null, f.phone ?? null,
-          f.website ?? null, f.email ?? null, f.lat ?? null, f.lng ?? null, n.name, n.domain, n.phone, n.dedupe_key])
-      if (rows.length) inserted++
+        [ws, job.id, JSON.stringify(rowsIn), q.id]) : []
+      const inserted = added.length
+      q.found = result.found.length
+      q.inserted = inserted
+      stats.raw = Number(stats.raw ?? 0) + result.found.length
+      stats.duplicates = Number(stats.duplicates ?? 0) + (result.found.length - inserted)
+      // A full answer means the box may hold more than we were given. Divide it
+      // and ask the pieces, rather than silently accepting a partial answer.
+      if (result.truncated) {
+        if (q.depth < MAX_SPLIT_DEPTH && plan.length + 4 <= PLAN_HARD_CAP) {
+          q.status = 'split'
+          for (const [k, t] of tiles(q.box).entries()) {
+            plan.push({ id: `${q.id}.${k}`, category: q.category, area: `${q.area}/${t.label}`, box: t.box, tile: t.label, depth: q.depth + 1, parent: q.id, status: 'pending', attempts: 0 })
+          }
+        } else {
+          q.status = 'done'; q.truncated = true
+        }
+      } else {
+        q.status = 'done'
+      }
     }
-    stats.raw = Number(stats.raw ?? 0) + result.found.length
-    stats.duplicates = Number(stats.duplicates ?? 0) + (result.found.length - inserted)
-    stats.queries_done = Number(stats.queries_done ?? 0) + 1
-    cursor.next = (cursor.next ?? 0) + 1
-    job.cursor = cursor
-    job.stats = stats
-    await saveJob(d, ws, job)
+    sync()
+    await saveJob(d, ws, job, owner)
+    // two failures in a row means the provider is down, not one bad query
+    if (failuresInRow >= 2) break
   }
 
   // Stages 03-05: normalise, link or save, and verify a bounded batch.
-  const promoted = await promote(d, ws, job, Math.max(1, opts.maxPromote ?? 40))
+  const room = Math.max(0, maxTotal - Number(stats.saved ?? 0))
+  const promoted = room ? await promote(d, ws, job, Math.min(Math.max(1, opts.maxPromote ?? 40), room)) : { saved: 0, duplicates: 0, ambiguous: 0 }
   stats.saved = Number(stats.saved ?? 0) + promoted.saved
   stats.duplicates = Number(stats.duplicates ?? 0) + promoted.duplicates
   stats.ambiguous = Number(stats.ambiguous ?? 0) + promoted.ambiguous
   const verified = await verifyNew(d, ws, job, Math.max(0, opts.maxVerify ?? 5))
   stats.verified = Number(stats.verified ?? 0) + verified
 
-  const exhausted = (cursor.next ?? 0) >= matrix.length || Number(stats.saved ?? 0) >= maxTotal
-  job.status = exhausted && !error ? 'done' : 'paused'
-  if (error) job.error = error
+  // Anything left unasked is marked, with the reason, never dropped.
+  const capped = Number(stats.saved ?? 0) >= maxTotal
+  const overBudget = Number(stats.requests ?? 0) >= budget
+  if (capped || overBudget) {
+    for (const e of plan) if (e.status === 'pending') { e.status = 'deferred'; e.reason = capped ? 'max_total' : 'query_budget' }
+  }
+  const [{ n: waiting }] = await d.sql<{ n: string }>(`select count(*) n from discovery_candidates where workspace_id = $1 and job_id = $2 and status = 'new'`, [ws, job.id])
+  stats.unpromoted = capped ? Number(waiting) : 0
+  sync()
+
+  // Done means nothing is left that a later call could still do.
+  const pendingLeft = plan.some((e) => e.status === 'pending')
+  const workLeft = pendingLeft || (!capped && Number(waiting) > 0)
+  job.status = workLeft ? 'paused' : 'done'
+  const c = planSummary(plan)
+  stats.coverage = c.complete && !workLeft ? 'complete' : workLeft ? 'in_progress' : 'partial'
+  if (job.status === 'done' && stats.coverage === 'partial') {
+    const bits: string[] = []
+    if (c.failed) bits.push(`${c.failed} query${c.failed === 1 ? '' : 's'} failed after ${MAX_ATTEMPTS} attempts`)
+    const budgetDeferred = plan.filter((e) => e.reason === 'query_budget').length
+    const capDeferred = plan.filter((e) => e.reason === 'max_total').length
+    if (budgetDeferred) bits.push(`${budgetDeferred} deferred at the query budget (${budget})`)
+    if (capDeferred) bits.push(`${capDeferred} deferred at the ${maxTotal}-business limit`)
+    if (c.truncated) bits.push(`${c.truncated} dense area${c.truncated === 1 ? '' : 's'} still hit the provider limit after ${MAX_SPLIT_DEPTH} splits`)
+    job.error = `Partial coverage: ${bits.join('; ')}.`
+  } else if (error && workLeft) {
+    job.error = error
+  }
   job.stats = stats
-  await saveJob(d, ws, job)
-  return { job, queries, raw: stats.raw, duplicates: stats.duplicates, saved: stats.saved, verified, error }
+  await saveJob(d, ws, job, owner, true)
+  return { job, queries: issued, raw: Number(stats.raw ?? 0), duplicates: Number(stats.duplicates ?? 0), saved: Number(stats.saved ?? 0), verified, error: job.error ?? error }
+}
+
+function counts(plan: PlanEntry[]) {
+  const c = planSummary(plan)
+  return {
+    queries_total: c.total,
+    queries_done: c.done + c.split,
+    queries_pending: c.pending,
+    queries_failed: c.failed,
+    queries_deferred: c.deferred,
+    queries_truncated: c.truncated,
+  }
+}
+
+// Raise a finished or paused job's request budget and re-open what was deferred
+// for the budget. This is the explicit, human-authorised way to buy more
+// coverage; nothing raises the budget automatically.
+export async function extendBudget(d: Deps, ws: string, jobId: number, newBudget: unknown): Promise<Job | null> {
+  const job = await loadJob(d, ws, jobId)
+  if (!job || job.status === 'cancelled' || job.status === 'failed') return null
+  const owner = crypto.randomUUID()
+  const got = await d.sql(
+    `update discovery_jobs set lease_owner = $3, lease_until = $4::timestamptz
+      where workspace_id = $1 and id = $2 and status in ('queued', 'running', 'paused', 'done')
+        and (lease_until is null or lease_until < $5::timestamptz or lease_owner = $3) returning id`,
+    [ws, jobId, owner, new Date(d.now().getTime() + LEASE_MS), d.now()])
+  if (!got.length) return null
+  try {
+    const fresh = (await loadJob(d, ws, jobId))!
+    const plan = normalisePlan(fresh.query_matrix, Number((fresh.cursor as any)?.next ?? 0))
+    const budget = clampQueryBudget(newBudget)
+    const cur = { ...(fresh.cursor ?? {}) } as Record<string, any>
+    if (budget <= clampQueryBudget(cur.max_queries)) { await releaseJob(d, ws, jobId, owner); return fresh }
+    cur.max_queries = budget
+    let reopened = 0
+    for (const e of plan) if (e.status === 'deferred' && e.reason === 'query_budget') { e.status = 'pending'; delete e.reason; reopened++ }
+    fresh.cursor = cur as Job['cursor']
+    fresh.query_matrix = plan
+    const st = { ...(fresh.stats ?? {}), ...counts(plan), coverage: 'in_progress' } as Record<string, any>
+    fresh.stats = st
+    fresh.status = reopened || plan.some((e) => e.status === 'pending') ? 'paused' : fresh.status
+    if (fresh.status === 'paused') { fresh.error = null; await d.sql(`update discovery_jobs set finished_at = null where workspace_id = $1 and id = $2`, [ws, jobId]) }
+    await saveJobForce(d, ws, fresh, owner)
+    return await loadJob(d, ws, jobId)
+  } finally {
+    await releaseJob(d, ws, jobId, owner).catch(() => {})
+  }
+}
+
+async function saveJobForce(d: Deps, ws: string, job: Job, owner: string): Promise<void> {
+  await d.sql(
+    `update discovery_jobs set status = $3, query_matrix = $4::jsonb, cursor = $5::jsonb, stats = $6::jsonb, error = $7, updated_at = $8::timestamptz
+      where workspace_id = $1 and id = $2 and lease_owner = $9`,
+    [ws, job.id, job.status, JSON.stringify(job.query_matrix), JSON.stringify(job.cursor), JSON.stringify(job.stats), job.error, d.now(), owner])
+}
+
+// The cron's share of discovery: pick up paused or abandoned jobs that nothing
+// has touched for a few minutes and give each a small, bounded step. Oldest
+// first, so one busy job cannot starve the others. Provider failures back off
+// naturally because the idle threshold applies after every attempt.
+export async function resumeDiscoveryJobs(d: Deps, ws: string, opts: { jobs?: number; idleMs?: number; queriesEach?: number } = {}): Promise<{ resumed: number[]; errors: string[] }> {
+  const idle = new Date(d.now().getTime() - (opts.idleMs ?? 3 * 60_000))
+  const due = await d.sql<{ id: number }>(
+    `select id from discovery_jobs
+      where workspace_id = $1 and status in ('paused', 'running') and updated_at <= $2::timestamptz
+        and (lease_until is null or lease_until < $3::timestamptz)
+      order by updated_at limit $4`, [ws, idle, d.now(), Math.min(Math.max(opts.jobs ?? 2, 1), 5)])
+  const resumed: number[] = [], errors: string[] = []
+  for (const j of due) {
+    try {
+      await advanceJob(d, ws, Number(j.id), { maxQueries: opts.queriesEach ?? 3, maxPromote: 40, maxVerify: 3 })
+      resumed.push(Number(j.id))
+    } catch (e) {
+      errors.push(`job ${j.id}: ${String((e as Error).message ?? e).slice(0, 200)}`)
+    }
+  }
+  return { resumed, errors }
 }
 
 export async function cancelJob(d: Deps, ws: string, jobId: number): Promise<boolean> {
@@ -544,14 +971,15 @@ export async function listJobs(d: Deps, ws: string, limit = 20): Promise<Job[]> 
   return d.sql<Job>(`select * from discovery_jobs where workspace_id = $1 order by created_at desc limit $2`, [ws, Math.min(Math.max(limit, 1), 100)])
 }
 
-export async function jobDetail(d: Deps, ws: string, jobId: number): Promise<{ job: Job; candidates: unknown[]; ranked: Ranked[]; excluded: Excluded[] } | null> {
+export async function jobDetail(d: Deps, ws: string, jobId: number): Promise<{ job: Job; plan: { summary: ReturnType<typeof planSummary>; entries: PlanEntry[] }; candidates: unknown[]; ranked: Ranked[]; excluded: Excluded[] } | null> {
   const job = await loadJob(d, ws, jobId)
   if (!job) return null
   const candidates = await d.sql(
     `select id, source, source_ref, name, area, phone, website, email, status, contact_id, dedupe_key
        from discovery_candidates where workspace_id = $1 and job_id = $2 order by id limit 500`, [ws, jobId])
   const { ranked, excluded } = await rankJob(d, ws, jobId)
-  return { job, candidates, ranked, excluded }
+  const entries = normalisePlan(job.query_matrix, Number((job.cursor as any)?.next ?? 0))
+  return { job, plan: { summary: planSummary(entries), entries }, candidates, ranked, excluded }
 }
 
 // A compact, plain report for a tool result or the dashboard.
@@ -562,6 +990,10 @@ export function jobLine(job: Job): string {
     `Job ${job.id} (${job.status}): ${s.saved ?? 0} saved, ${s.duplicates ?? 0} duplicates, ${s.raw ?? 0} raw results`,
     `queries ${done}/${total || job.query_matrix?.length || 0}`,
   ]
+  if (Number(s.queries_failed)) bits.push(`${s.queries_failed} failed`)
+  if (Number(s.queries_deferred)) bits.push(`${s.queries_deferred} deferred (not run)`)
+  if (Number(s.queries_truncated)) bits.push(`${s.queries_truncated} dense area${Number(s.queries_truncated) === 1 ? '' : 's'} may be incomplete`)
+  if (s.coverage) bits.push(`coverage: ${s.coverage}`)
   if (s.ambiguous) bits.push(`${s.ambiguous} name collision${s.ambiguous === 1 ? '' : 's'} to check`)
   if (job.error) bits.push(`note: ${job.error}`)
   return bits.join('; ')

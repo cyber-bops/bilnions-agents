@@ -33,6 +33,27 @@ export function normaliseDomain(value: string | null | undefined): string | null
   return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(s) ? s : null
 }
 
+// Hosts and mailbox providers that many unrelated businesses share. A match on
+// one of these says nothing about two records being the same business, so they
+// must never be used as a deduplication key.
+const SHARED_HOSTS = new Set([
+  'facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'linkedin.com', 'twitter.com', 'x.com', 'tiktok.com', 'youtube.com', 'youtu.be',
+  'linktr.ee', 'wa.me', 'whatsapp.com', 'google.com', 'goo.gl', 'business.site', 'sites.google.com', 'wixsite.com', 'wix.com',
+  'blogspot.com', 'wordpress.com', 'weebly.com', 'godaddysites.com', 'squarespace.com', 'carrd.co', 'yellowpages.com.ng',
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'hotmail.com', 'outlook.com', 'live.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com',
+])
+export function isSharedHost(domain: string | null | undefined): boolean {
+  const d = String(domain ?? '').toLowerCase()
+  if (!d) return false
+  for (const h of SHARED_HOSTS) if (d === h || d.endsWith(`.${h}`)) return true
+  return false
+}
+// A domain that identifies one business, or null.
+export function businessDomain(value: string | null | undefined): string | null {
+  const d = normaliseDomain(value)
+  return d && !isSharedHost(d) ? d : null
+}
+
 // Nigerian numbers are the common case; keep an international number's digits
 // rather than guessing a country code when it is not Nigerian.
 export function normalisePhone(phone: string | null | undefined): string | null {
