@@ -5,6 +5,7 @@ import { editedExamples } from './learn'
 import { fmtLagos } from './meetings'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
+import { enqueue, STALE_MS } from './queue'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
 import { parseToolArgs } from './tool-args'
 import { resolveBudget, type RunBudget } from './budget'
@@ -117,6 +118,8 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
   const id = Number(r.id)
   if (!threadId) await d.sql(`update runs set thread_id = id where id = $1`, [id])
   await recordEvent(d, ws, id, 'status', { from: null, to: 'running', trigger, workflow }, { attempt: 0 })
+  // Safety net: if nothing is driving this run a minute from now, the cron picks it up.
+  await enqueue(d, ws, id, { delayMs: STALE_MS }).catch((e) => console.error('job enqueue failed', e))
   return id
 }
 
@@ -194,6 +197,7 @@ export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boo
   if (!r.length) return false
   await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'redo', 'Picking up where it stopped', 'done')`, [runId])
   await recordEvent(d, ws, runId, 'status', { from: 'stopped_or_failed', to: 'running', actor: 'human' }, { attempt: Number(r[0].attempt) })
+  await enqueue(d, ws, runId, { delayMs: STALE_MS }).catch((e) => console.error('job enqueue failed', e))
   return true
 }
 

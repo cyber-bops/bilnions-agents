@@ -3,6 +3,7 @@ import { lagos, LAGOS_OFFSET_MIN } from './util'
 import { startRun, execute, advance } from './runner'
 import { recoverSending } from './approvals'
 import { cleanupExpired } from './retention'
+import { enqueue, claimJobs, completeJob, releaseJob, failJob, RUN_TURN, STALE_MS } from './queue'
 
 // Schedules are the presets the dashboard offers, read in Lagos time:
 //   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
@@ -80,9 +81,38 @@ export async function resumeRuns(d: Deps, ws: string): Promise<{ resumed: number
         and coalesce(heartbeat_at, touched_at, started_at) < $2 and (lock_until is null or lock_until < $3)
       order by id limit 5`,
     [ws, new Date(now - 60_000), d.now()])
-  for (const r of idle) await execute(d, ws, Number(r.id))
+  // Runs from before the queue existed have no job: give them one, then consume.
+  for (const r of idle) await enqueue(d, ws, Number(r.id))
+  const resumedCount = await processQueue(d, ws, 5)
   // Expired raw records are pruned here; the canonical contact and message
   // rows are not touched by retention.
   await cleanupExpired(d, ws)
-  return { resumed: idle.length, failed: old.length }
+  return { resumed: resumedCount, failed: old.length }
+}
+
+// The queue consumer: claims a bounded batch of due jobs and drives each run
+// one at a time. A run that is finished, or that a live Worker is still
+// driving (free lock + fresh heartbeat test), is never executed here.
+export async function processQueue(d: Deps, ws: string, limit = 5): Promise<number> {
+  const jobs = await claimJobs(d, ws, limit)
+  let ran = 0
+  for (const j of jobs) {
+    try {
+      if (j.kind !== RUN_TURN || j.run_id == null) { await completeJob(d, ws, j.id); continue }
+      const [r] = await d.sql<{ status: string; lock_until: Date | null; alive: Date }>(
+        `select status, lock_until, coalesce(heartbeat_at, touched_at, started_at) as alive from runs where workspace_id = $1 and id = $2`, [ws, j.run_id])
+      if (!r || r.status !== 'running') { await completeJob(d, ws, j.id); continue }
+      const now = d.now().getTime()
+      const locked = r.lock_until != null && new Date(r.lock_until).getTime() > now
+      const fresh = new Date(r.alive).getTime() > now - STALE_MS
+      if (locked || fresh) { await releaseJob(d, ws, j.id, STALE_MS); continue }
+      const status = await execute(d, ws, j.run_id)
+      ran++
+      if (status === 'running') await releaseJob(d, ws, j.id, 0)
+      else await completeJob(d, ws, j.id)
+    } catch (e) {
+      await failJob(d, ws, j.id, (e as Error).message ?? String(e)).catch((e2) => console.error('job fail not recorded', e2))
+    }
+  }
+  return ran
 }
