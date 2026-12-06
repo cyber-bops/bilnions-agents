@@ -20,6 +20,9 @@ export type Env = {
   // optional mailbox verification provider; without it, an email can reach
   // syntax_valid or domain_verified but never verified
   EMAIL_VERIFY_API_KEY?: string
+  // Sending an email without a person approving it is OFF unless this is exactly
+  // 'true'. An agent's own approvals setting alone never lets an external email go.
+  AUTO_SEND_ENABLED?: string
   // ICM: load the selected workflow's declared context. Off by default.
   ICM_ENABLED?: string
   // ICM: route plan/act/review by measured model profiles. Off by default.

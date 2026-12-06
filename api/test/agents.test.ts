@@ -147,11 +147,103 @@ describe('a run', () => {
     const ct = await addContact('Auto Clinic', 'auto@x.example')
     await sql(`update contacts set email_source = 'website', email_status = 'verified' where id = $1`, [ct])
     const net = fakeNet({ model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Hi', body: 'Hello' } }] }, { content: 'done' }] })
-    const d = makeDeps(net)
+    const d = makeDeps(net, undefined, { AUTO_SEND_ENABLED: 'true' })
     const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
     await execute(d, 'zome', id)
     expect(net.sent()).toHaveLength(1)
     expect((await sql<any>('select status from runs where id = $1', [id]))[0].status).toBe('done')
+  })
+})
+
+describe('Stage 0 security hotfix', () => {
+  it('does not send automatically when approvals are off but AUTO_SEND_ENABLED is not set', async () => {
+    await sql(`update agents set approvals = false where kind = 'dome'`)
+    const ct = await addContact('Gate Clinic', 'gate@x.example')
+    await sql(`update contacts set email_source = 'website', email_status = 'verified' where id = $1`, [ct])
+    const net = fakeNet({ model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Hi', body: 'Hello' } }] }, { content: 'done' }] })
+    const d = makeDeps(net) // no AUTO_SEND_ENABLED
+    const id = await startRun(d, 'zome', 'dome', 'write', 'ask')
+    await execute(d, 'zome', id)
+    expect(net.sent()).toHaveLength(0)
+    expect((await sql<any>('select status from approvals'))[0].status).toBe('pending')
+  })
+
+  it('rejects a tool call whose arguments are not valid JSON, runs nothing and records it', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'save_contact', args: '{"business": "Broken Clinic", ' as any }] }, { content: 'noted' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'save it', 'ask')
+    await execute(d, 'zome', id)
+    expect((await sql<any>('select count(*)::int n from contacts'))[0].n).toBe(0)
+    const [tc] = await sql<any>('select ok, error_code from tool_calls where run_id = $1', [id])
+    expect(tc).toMatchObject({ ok: false, error_code: 'invalid_arguments' })
+  })
+
+  it('rejects a call with a missing required argument or an unexpected one, and creates no contact', async () => {
+    const net = fakeNet({ model: [
+      { calls: [{ name: 'save_contact', args: { email: 'a@b.example' } }, { name: 'save_contact', args: { business: 'Extra Clinic', is_admin: true } }] },
+      { content: 'noted' },
+    ] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'save it', 'ask')
+    await execute(d, 'zome', id)
+    expect((await sql<any>('select count(*)::int n from contacts'))[0].n).toBe(0)
+    const rows = await sql<any>('select error_code from tool_calls where run_id = $1', [id])
+    expect(rows.every((r) => r.error_code === 'invalid_arguments')).toBe(true)
+  })
+
+  it('leaves out a phone and a website the model invented, and keeps what a tool returned', async () => {
+    const net = fakeNet({
+      osm: { bbox: ['6.42', '6.47', '3.43', '3.60'], elements: [{ type: 'node', id: 21, tags: { amenity: 'clinic', name: 'Real Clinic', phone: '+234 803 555 0101', website: 'https://realclinic.example' } }] },
+      model: [
+        { calls: [{ name: 'search_places', args: { what: 'clinic', area: 'Lekki, Lagos' } }] },
+        { calls: [{ name: 'save_contact', args: { business: 'Real Clinic', phone: '+234 803 555 0101', website: 'https://realclinic.example', place_id: 'osm:node/21' } },
+                  { name: 'save_contact', args: { business: 'Invented Clinic', phone: '0802 999 8888', website: 'https://invented.example' } }] },
+        { content: 'saved' },
+      ],
+    })
+    const d = makeDeps(net, undefined, { PLACES_API_KEY: undefined })
+    const id = await startRun(d, 'zome', 'dome', 'find', 'ask')
+    await execute(d, 'zome', id)
+    const [real] = await sql<any>(`select phone, website from contacts where business = 'Real Clinic'`)
+    expect(real).toMatchObject({ phone: '+234 803 555 0101', website: 'https://realclinic.example' })
+    const [fake] = await sql<any>(`select phone, website from contacts where business = 'Invented Clinic'`)
+    expect(fake.phone).toBeNull()
+    expect(fake.website).toBeNull()
+    const ev = await sql<any>(`select e.field, e.method from contact_evidence e join contacts c on c.id = e.contact_id where c.business = 'Invented Clinic' and e.field in ('phone','website')`)
+    expect(ev).toHaveLength(0)
+  })
+
+  it('accepts a phone the person typed in their own message, marked user_provided', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'save_contact', args: { business: 'Told Clinic', phone: '0803 777 6666' } }] }, { content: 'saved' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'Save Told Clinic, phone 0803 777 6666', 'ask')
+    await execute(d, 'zome', id)
+    const [ct] = await sql<any>(`select id, phone from contacts where business = 'Told Clinic'`)
+    expect(ct.phone).toBe('0803 777 6666')
+    const [ev] = await sql<any>(`select source, method from contact_evidence where contact_id = $1 and field = 'phone'`, [ct.id])
+    expect(ev).toMatchObject({ source: 'manual', method: 'user_provided' })
+  })
+
+  it('never fetches a private address named by a model, and says why', async () => {
+    const net = fakeNet({ model: [{ calls: [{ name: 'read_website', args: { website: 'http://169.254.169.254/latest/meta-data/' } }] }, { content: 'done' }] })
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'read it', 'ask')
+    await execute(d, 'zome', id)
+    expect(net.calls.some((c) => c.url.includes('169.254.169.254'))).toBe(false)
+    const [tc] = await sql<any>('select result from tool_calls where run_id = $1', [id])
+    expect(JSON.stringify(tc.result)).toMatch(/private or reserved/)
+  })
+
+  it('does not follow a website redirect into a private address', async () => {
+    const net = fakeNet({ sites: {}, model: [{ calls: [{ name: 'find_email', args: { website: 'https://bounce.example' } }] }, { content: 'done' }] })
+    const real = net.fetch
+    net.fetch = (async (input: any, init: any) => String(input) === 'https://bounce.example/'
+      ? new Response('', { status: 302, headers: { location: 'http://127.0.0.1:8080/secret' } })
+      : real(input, init)) as typeof fetch
+    const d = makeDeps(net)
+    const id = await startRun(d, 'zome', 'dome', 'find', 'ask')
+    await execute(d, 'zome', id)
+    expect(net.calls.some((c) => c.url.includes('127.0.0.1'))).toBe(false)
   })
 })
 

@@ -320,3 +320,12 @@ cd ..
 node _tools/validate_icm.mjs
 node api/scripts/generate-icm-registry.mjs --stdout > /dev/null
 ```
+
+---
+
+## Stage 0: security hotfix (not deployed)
+
+Safe fetcher for every model- or record-supplied URL, strict tool arguments, evidence-gated phone and
+website, fail-closed auto-approval. No migration. See `docs/STAGE0_SECURITY_HOTFIX.md` and
+`docs/SECURITY_SSRF.md`. 129 DB-free tests passed locally under a vitest-API shim; the DB-backed tests
+were written but not run (no PostgreSQL in the authoring sandbox).

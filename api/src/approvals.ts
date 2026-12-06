@@ -86,6 +86,8 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean, idempo
   // still on the contact the draft was written for. A syntax or domain check
   // is not enough.
   if (auto) {
+    // fail closed: unattended external sending is a deployment decision, not a database setting
+    if (d.env.AUTO_SEND_ENABLED !== 'true') return { ok: false, error: HOLD }
     const [ct] = await d.sql<{ email: string | null; email_source: string | null; email_status: string | null }>(
       `select email, email_source, email_status from contacts where workspace_id = $1 and id = $2`, [ws, p.contact_id])
     if (!ct || !ct.email_source || ct.email_status !== 'verified' || (ct.email ?? '').toLowerCase() !== to) return { ok: false, error: HOLD }

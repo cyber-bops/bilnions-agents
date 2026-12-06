@@ -6,6 +6,7 @@ import { fmtLagos } from './meetings'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
+import { parseToolArgs } from './tool-args'
 import { resolveBudget, type RunBudget } from './budget'
 import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
 import { pickModel, routingEnabled } from './model-profiles'
@@ -297,6 +298,8 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     const ctx: Ctx = {
       d, ws, kind: a.kind, runId, dailyLimit: a.daily_limit, approvalsMade: Number(run.approvals_made),
       seen: msgs.filter((m) => m.role === 'tool').map((m) => m.content).join('\n'), plan,
+      // what the person themselves wrote (never tool output, which stays untrusted)
+      ask: msgs.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('You have not written an answer')).map((m) => m.content as string).join('\n'),
       attempt: run.attempt, turn: run.turns, toolCallsUsed: () => toolCallsUsed,
     }
     // out of turns: report progress honestly instead of failing
@@ -344,18 +347,28 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     // something (saving, drafting) runs on its own, in order. Results go back
     // in the order the model asked.
     const prepared = calls.map((call) => {
-      let args: any = {}
-      try { args = JSON.parse(call.function.arguments || '{}') } catch { /* the model sent bad JSON */ }
-      return { call, args, tool: tools.find((t) => t.spec.function.name === call.function.name) }
+      const tool = tools.find((t) => t.spec.function.name === call.function.name)
+      // strict: bad JSON or a mismatch with the tool's schema rejects the call, it never becomes {}
+      const parsed = tool ? parseToolArgs(call.function.arguments, tool.spec.function.parameters as any) : null
+      const args: any = parsed?.ok ? parsed.args : {}
+      return { call, args, tool, invalid: parsed && !parsed.ok ? parsed.error : null }
     })
     const outs: string[] = new Array(prepared.length)
     const runOne = async (i: number) => {
-      const { call, args, tool } = prepared[i]
+      const { call, args, tool, invalid } = prepared[i]
       let out: string, ok = true, errorCode: string | null = null
       const started = Date.now()
       if (!tool) {
         out = `There is no tool called ${call.function.name}.`
         ok = false; errorCode = 'unknown_tool'
+      } else if (invalid) {
+        // rejected before the tool runs: no side effect. It still counts against the tool-call budget.
+        toolCallsUsed++
+        out = `The call to ${call.function.name} was rejected and nothing was done: ${invalid} Send the call again with valid arguments.`
+        ok = false; errorCode = 'invalid_arguments'
+        const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, { rejected: true, raw: String(call.function.arguments ?? '').slice(0, 500) })
+        if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs: 0 })
+        await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
       } else if (budget.max_tool_calls > 0 && toolCallsUsed >= budget.max_tool_calls) {
         out = `This run has reached its tool-call budget (${budget.max_tool_calls}). Do not call more tools; summarise what you have and what is left.`
         ok = false; errorCode = 'budget_exceeded'
@@ -384,12 +397,12 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       let j = i
       while (j < prepared.length && prepared[j].tool?.parallel) j++
       if (j > i) {
-        for (let k = i; k < j; k++) await step(prepared[k].tool!.icon, prepared[k].tool!.step(prepared[k].args))
+        for (let k = i; k < j; k++) await step(prepared[k].tool!.icon, prepared[k].invalid ? `Rejected a malformed ${prepared[k].call.function.name} call` : prepared[k].tool!.step(prepared[k].args))
         await Promise.all(Array.from({ length: j - i }, (_, k) => runOne(i + k)))
         i = j
       } else {
         const t = prepared[i].tool
-        if (t) await step(t.icon, t.step(prepared[i].args))
+        if (t) await step(t.icon, prepared[i].invalid ? `Rejected a malformed ${prepared[i].call.function.name} call` : t.step(prepared[i].args))
         await runOne(i)
         i++
       }
@@ -479,8 +492,11 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
   if (ctx.plan) await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(ctx.plan), ws, attempt])
   const closed = await finish(d, ws, runId, attempt, waiting ? 'waiting' : 'done', answer, tin, tout)
   if (!closed) return currentStatus(d, ws, runId)
-  // approvals switched off: the drafts go out as soon as the agent finishes
-  if (waiting && !a.approvals) {
+  // Approvals switched off: the drafts may go out as soon as the agent finishes,
+  // but only when the setting is exactly false (a missing or odd value keeps the
+  // gate closed). External email also needs AUTO_SEND_ENABLED on the server
+  // (checked again in sendEmail), so a database setting alone cannot send mail.
+  if (waiting && a.approvals === false) {
     const ids = await d.sql<{ id: number }>(`select id from approvals where workspace_id = $1 and run_id = $2 and status = 'pending'`, [ws, runId])
     for (const x of ids) await decide(d, ws, Number(x.id), null, true)
   }

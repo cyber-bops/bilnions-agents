@@ -1,5 +1,6 @@
 import type { Deps } from './env'
 import { EMAIL_RE } from './util'
+import { safeFetch } from './safe-fetch'
 
 // Deterministic contact normalisation and verification.
 //
@@ -98,26 +99,15 @@ export async function domainHasMx(d: Deps, domain: string | null): Promise<boole
 
 export async function websiteReachable(d: Deps, website: string | null): Promise<boolean | null> {
   if (!website) return null
-  let url: URL
-  try {
-    url = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`)
-  } catch {
-    return null
-  }
-  if (!/^https?:$/.test(url.protocol)) return null
-  try {
-    const r = await d.fetch(url.toString(), {
-      method: 'GET',
-      redirect: 'follow',
-      headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' },
-      signal: AbortSignal.timeout(8_000),
-    })
-    // any HTTP response means the host answered; the status itself is not proof
-    // that the business owns the site.
-    return r.status < 500
-  } catch {
-    return false
-  }
+  const s = website.trim()
+  // the address came from a model or a listing: the safe fetcher refuses private
+  // networks, bounds redirects and size, and never follows a redirect blindly
+  const r = await safeFetch(d, /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`, { timeoutMs: 8_000, maxBytes: 4_096, accept: [''] })
+  if (r.ok) return true
+  // a refused address is not "down": the check did not run
+  if (r.code === 'http_error') return (r.status ?? 500) < 500
+  if (r.code === 'network' || r.code === 'timeout' || r.code === 'too_many_redirects') return false
+  return null
 }
 
 // What can be established without a mailbox provider. This is intentionally

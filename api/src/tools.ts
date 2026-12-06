@@ -10,6 +10,7 @@ import * as zome from './zome'
 import * as discovery from './discovery'
 import { listWorkflows, manifest, readFile, describeWorkflow } from './icm'
 import { recordEvent } from './events'
+import { safeFetch, checkUrl } from './safe-fetch'
 
 // What an agent can do. Each tool says what it does in plain words (that line
 // becomes a step in the run), checks its input, and returns text for the model.
@@ -22,7 +23,7 @@ import { recordEvent } from './events'
 export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
 export type Plan = { goal: string; done_when: string; steps: PlanStep[] }
 export type Ctx = {
-  d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; plan?: Plan | null
+  d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; ask?: string; plan?: Plan | null
   // the current attempt, so a tool write can be fenced to the turn that owns it
   attempt: number; turn: number; toolCallsUsed: () => number
 }
@@ -123,30 +124,66 @@ const searchPlaces: Tool = {
   },
 }
 
-// Where a value came from, from the untrusted blocks already seen this run.
-// This is deliberately simple: it records the nearest declared source, and
-// falls back to "manual" rather than inventing provenance.
+// Where a value came from. A value is supported only if it appears INSIDE a
+// tool result of this run (an <untrusted> block) or in something the person
+// wrote. Nearness to a block is not provenance. A value the model produced from
+// nowhere has no support, and the caller leaves it out.
+const SOURCE_MAP: Record<string, string> = {
+  openstreetmap: 'osm', google_places: 'google', google: 'google', 'web search': 'tavily',
+  tavily: 'tavily', website: 'website', 'social pages': 'social', social: 'social', email: 'email',
+}
+const SOURCE_RANK = ['website', 'osm', 'google', 'tavily', 'social', 'email']
+function methodFor(source: string): string {
+  return source === 'website' ? 'page_extract' : source === 'tavily' || source === 'social' ? 'search_snippet' : source === 'user' ? 'user_provided' : 'listing'
+}
+export type Support = { source: string; method: string }
+export function supportFor(seen: string, ask: string | undefined, field: 'email' | 'phone' | 'website', value: string | null | undefined): Support | null {
+  const v = String(value ?? '').trim()
+  if (!v) return null
+  const hits = (text: string): boolean => {
+    const t = text.toLowerCase()
+    if (field === 'email') return t.includes(v.toLowerCase())
+    if (field === 'website') {
+      const dom = normaliseDomain(v)
+      return t.includes(v.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '')) || (!!dom && t.includes(dom))
+    }
+    const n = normalisePhone(v)
+    if (!n) return false
+    const digits = n.startsWith('+') ? n.slice(1) : n.replace(/^0/, '')
+    return digits.length >= 7 && text.replace(/\D/g, '').includes(digits)
+  }
+  const found: string[] = []
+  for (const m of seen.matchAll(/<untrusted source="([^"]+)">([\s\S]*?)<\/untrusted>/g)) {
+    if (hits(m[2])) found.push(SOURCE_MAP[m[1]] ?? 'manual')
+  }
+  const real = found.filter((x) => x !== 'manual')
+  if (real.length) {
+    const best = [...real].sort((x, y) => SOURCE_RANK.indexOf(x) - SOURCE_RANK.indexOf(y))[0]
+    return { source: best, method: methodFor(best) }
+  }
+  if (ask && hits(ask)) return { source: 'manual', method: 'user_provided' }
+  return null
+}
+// For fields that are recorded but not gated (the name, the address): what is
+// known, or an honest "model_inference" with low confidence. Never "verified".
 function sourceForValue(seen: string, value: string | null | undefined): { source: string; method: string } {
   const v = String(value ?? '').trim()
   if (!v) return { source: 'manual', method: 'model_inference' }
-  const at = seen.toLowerCase().indexOf(v.toLowerCase())
-  if (at < 0) return { source: 'manual', method: 'model_inference' }
-  const tags = [...seen.slice(0, at).matchAll(/<untrusted source="([^"]+)">/g)]
-  const raw = tags.at(-1)?.[1] ?? 'manual'
-  const map: Record<string, string> = {
-    openstreetmap: 'osm', google_places: 'google', google: 'google', 'web search': 'tavily',
-    tavily: 'tavily', website: 'website', 'social pages': 'social', social: 'social', email: 'email',
+  for (const m of seen.matchAll(/<untrusted source="([^"]+)">([\s\S]*?)<\/untrusted>/g)) {
+    if (m[2].toLowerCase().includes(v.toLowerCase())) {
+      const source = SOURCE_MAP[m[1]] ?? 'manual'
+      if (source !== 'manual') return { source, method: methodFor(source) }
+    }
   }
-  const source = map[raw] ?? 'manual'
-  const method = source === 'website' ? 'page_extract' : source === 'tavily' || source === 'social' ? 'search_snippet' : source === 'manual' ? 'model_inference' : 'listing'
-  return { source, method }
+  return { source: 'manual', method: 'model_inference' }
 }
 
 async function recordEvidence(c: Ctx, contactId: number, values: { field: string; value: string | null | undefined }[]): Promise<void> {
   for (const { field, value } of values) {
     const v = String(value ?? '').trim()
     if (!v) continue
-    const from = sourceForValue(c.seen, v)
+    const gated = field === 'email' || field === 'phone' || field === 'website'
+    const from = gated ? supportFor(c.seen, c.ask, field, v) ?? { source: 'manual', method: 'model_inference' } : sourceForValue(c.seen, v)
     await c.d.sql(
       `insert into contact_evidence (workspace_id, contact_id, field, value, source, method, confidence, verified)
        values ($1, $2, $3, $4, $5, $6, $7, false)`,
@@ -164,17 +201,19 @@ const saveContact: Tool = {
     let email = a.email ? normaliseEmail(a.email) : null
     // only an address a tool actually returned in this run
     if (a.email && !email) { note += ` The email ${String(a.email).slice(0, 80)} was left out: it is not a valid address.`; }
-    else if (email && !c.seen.toLowerCase().includes(email)) { note += ` The email ${email} was left out: it did not come from a search or a website in this run.`; email = null }
+    else if (email && !supportFor(c.seen, c.ask, 'email', email)) { note += ` The email ${email} was left out: it did not come from a search or a website in this run.`; email = null }
     let phone = a.phone ? String(a.phone).trim().slice(0, 80) : null
     if (phone && !phoneSyntax(phone)) { note += ` The phone ${phone.slice(0, 40)} was left out: it is not a valid number.`; phone = null }
-    const website = a.website ? String(a.website).trim().slice(0, 300) : null
+    else if (phone && !supportFor(c.seen, c.ask, 'phone', phone)) { note += ` The phone ${phone.slice(0, 40)} was left out: it did not come from a listing, search or website in this run.`; phone = null }
+    let website = a.website ? String(a.website).trim().slice(0, 300) : null
+    if (website && !supportFor(c.seen, c.ask, 'website', website)) { note += ` The website ${website.slice(0, 80)} was left out: it did not come from a listing, search or website in this run.`; website = null }
     const normalName = normaliseName(a.business)
     const normalDomain = normaliseDomain(website)
     const normalPhone = normalisePhone(phone)
     const emailStatus = email ? 'syntax_valid' : (a.email ? 'invalid' : 'unknown')
     const phoneStatus = phone ? 'syntax_valid' : (a.phone ? 'unknown' : 'unknown')
     const websiteStatus = website ? 'found' : 'unknown'
-    const emailSource = email ? sourceForValue(c.seen, email).source : null
+    const emailSource = email ? (supportFor(c.seen, c.ask, 'email', email)?.source ?? null) : null
     const [job] = await c.d.sql<{ id: number }>(`select id from discovery_jobs where workspace_id = $1 and run_id = $2 order by id desc limit 1`, [c.ws, c.runId])
     const jobId = job ? Number(job.id) : null
 
@@ -353,22 +392,26 @@ const EMAIL_IN_TEXT = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
 // A site's pages, all at once (each gives up after 6 seconds); in the order asked, missing ones left out.
 async function pagesOf(c: Ctx, base: URL, paths: string[]): Promise<{ path: string; html: string }[]> {
   const got = await Promise.all(paths.map(async (path) => {
-    try {
-      const r = await c.d.fetch(new URL(path, base).toString(), { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ZomeBot/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(6000) })
-      if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) return null
-      return { path, html: (await r.text()).slice(0, 400_000) }
-    } catch { return null } // that page did not load
+    // every fetch goes through the safe fetcher: no private networks, bounded redirects, size and time
+    const r = await safeFetch(c.d, new URL(path, base).toString(), { timeoutMs: 6000, accept: ['text/html', 'application/xhtml+xml'] })
+    return r.ok ? { path, html: r.body.slice(0, 400_000) } : null // that page did not load
   }))
   return got.filter((x): x is { path: string; html: string } => !!x)
+}
+// A website address from a model or a record: checked before anything is fetched.
+function siteOf(raw: unknown): { ok: true; base: URL } | { ok: false; message: string } {
+  const s = String(raw ?? '').trim()
+  const checked = checkUrl(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`)
+  return checked.ok ? { ok: true, base: checked.url } : { ok: false, message: checked.message }
 }
 const findEmail: Tool = {
   parallel: true,
   spec: fn('find_email', "Read a business's website (home and contact page) for a public email address. Use the website from search_places.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')} for an email address`,
   async run(c, a) {
-    let base: URL
-    try { base = new URL(/^https?:\/\//i.test(a.website) ? a.website : `https://${a.website}`) } catch { return 'That is not a website address.' }
-    if (!/^https?:$/.test(base.protocol)) return 'Only http and https websites can be read.'
+    const site = siteOf(a.website)
+    if (!site.ok) return site.message
+    const base = site.base
     const found = new Set<string>()
     for (const { html: raw } of await pagesOf(c, base, ['/', '/contact', '/contact-us'])) {
       const html = raw.replace(/&#64;|&commat;|\[at\]|\(at\)/gi, '@')
@@ -451,9 +494,9 @@ const readWebsite: Tool = {
   spec: fn('read_website', "Read a business's website: its title, description, headings, services, any mention of HMOs or insurance, branches, and public email addresses. Use it to write something specific and true.", { website: str('The website address') }, ['website']),
   icon: 'search', step: (a) => `Reading ${String(a.website).replace(/^https?:\/\//, '').replace(/\/$/, '')}`,
   async run(c, a) {
-    let base: URL
-    try { base = new URL(/^https?:\/\//i.test(a.website) ? a.website : `https://${a.website}`) } catch { return 'That is not a website address.' }
-    if (!/^https?:$/.test(base.protocol)) return 'Only http and https websites can be read.'
+    const site = siteOf(a.website)
+    if (!site.ok) return site.message
+    const base = site.base
     const pages: string[] = []
     const emails = new Set<string>()
     for (const { path, html } of await pagesOf(c, base, ['/', '/about', '/about-us', '/services', '/contact'])) {

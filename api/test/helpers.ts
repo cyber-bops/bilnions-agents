@@ -33,7 +33,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; learn?: unknown; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string; dnsMx?: boolean } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; learn?: unknown; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string; dnsMx?: boolean; dns?: Record<string, string[]> } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -63,7 +63,7 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     if (url.includes('api.groq.com')) {
       const t = model.shift()
       if (!t) return json({ error: { message: 'script ran out' } }, 400)
-      const tool_calls = t.calls?.map((c) => ({ id: `call_${++n}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }))
+      const tool_calls = t.calls?.map((c) => ({ id: `call_${++n}`, type: 'function', function: { name: c.name, arguments: typeof c.args === 'string' ? c.args : JSON.stringify(c.args) } }))
       // streamed: the text in small pieces, each tool call split in two, usage last
       if (body?.stream) {
         const ev: unknown[] = []
@@ -86,7 +86,16 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     }
     if (url.includes('api.tavily.com/extract')) return json({ results: [{ url: body?.urls?.[0], raw_content: opts.extract ?? '' }] })
     if (url.includes('api.tavily.com')) return json({ results: opts.web ?? [] })
-    if (url.includes('cloudflare-dns.com')) return json({ Status: 0, Answer: opts.dnsMx === false ? [] : [{ type: 15, data: '10 mail.example.' }] })
+    if (url.includes('cloudflare-dns.com')) {
+      const q = new URL(url).searchParams, qtype = q.get('type'), qname = (q.get('name') ?? '').toLowerCase()
+      // address lookups (the safe fetcher's DNS check): public unless the test says otherwise
+      if (qtype === 'A' || qtype === 'AAAA') {
+        const forced = opts.dns?.[qname]
+        const answers = forced !== undefined ? forced : qtype === 'A' ? ['93.184.216.34'] : []
+        return json({ Status: 0, Answer: answers.filter((ip) => (qtype === 'A') === !ip.includes(':')).map((ip) => ({ type: qtype === 'A' ? 1 : 28, data: ip })) })
+      }
+      return json({ Status: 0, Answer: opts.dnsMx === false ? [] : [{ type: 15, data: '10 mail.example.' }] })
+    }
     if (url.includes('nominatim') && opts.nominatimDown) return new Response('<html>blocked</html>', { status: 200 })
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
     if (url.includes('overpass-api.de') && opts.overpassDown) return opts.overpassDown === 'html' ? new Response('<html>Too busy</html>', { status: 200, headers: { 'content-type': 'text/html' } }) : json({}, 522)
