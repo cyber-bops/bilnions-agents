@@ -10,6 +10,7 @@ import { Cancelled, abortable, renewLease, watchCancel, cancelRunWork } from './
 import { recoveryConfig } from './recovery'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
 import { parseToolArgs } from './tool-args'
+import { metered } from './model-calls'
 import { gateTool, runPolicy, ToolTimeout, TOOL_POLICY } from './tool-registry'
 import { resolveBudget, type RunBudget } from './budget'
 import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
@@ -298,7 +299,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (!run.messages && !plan && !FOLLOW_ON.test(askShort(run.ask).trim())) {
       const [prev] = await d.sql<{ ask: string; answer: string | null }>(`select ask, answer from runs where thread_id = $1 and id < $2 order by id desc limit 1`, [run.thread_id, runId])
       const earlier = prev ? `\n\nEarlier in this conversation they asked: ${askShort(prev.ask).slice(0, 400)}\nAnd you answered: ${(prev.answer ?? '(no answer)').slice(0, 800)}` : ''
-      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, pickModel('plan', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600)
+      const p = await (async () => { const pm = pickModel('plan', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model; return metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'planning', requested: pm }, () => think<{ goal?: string; done_when?: string; steps?: string[] }>(d, pm, PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600), (r) => ({ used: r.model, usage: r.usage })) })()
       tin += p.usage.prompt_tokens; tout += p.usage.completion_tokens
       const steps = (p.data?.steps ?? []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 8)
       if (steps.length) {
@@ -323,14 +324,14 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (run.turns >= budget.max_turns) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
       await heartbeat(d, ws, runId, run.attempt)
-      const sum = await chat(d, a.model, compact(msgs, true), [], onText)
+      const sum = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'summarization', requested: a.model }, () => chat(d, a.model, compact(msgs, true), [], onText), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, run.attempt, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
     await heartbeat(d, ws, runId, run.attempt)
     // too big for every model: try once more, cut much shorter
-    const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
-      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e })
+    const rep = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'acting', requested: a.model }, () => chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
+      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
@@ -506,7 +507,7 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
       drafts.length ? `Drafts waiting for approval:\n${JSON.stringify(drafts.map((x) => ({ id: Number(x.id), type: x.type, ...x.payload })))}` : 'No drafts.',
       `The agent's answer:\n${answer}`,
     ].filter(Boolean).join('\n\n')
-    const r = await think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, pickModel('review', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, REVIEW_SYS, brief, 1800)
+    const r = await (async () => { const rm = pickModel('review', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model; return metered(d, { ws, runId, turn: null, attempt, task: 'reviewing', requested: rm }, () => think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, rm, REVIEW_SYS, brief, 1800), (x) => ({ used: x.model, usage: x.usage })) })()
     tin += r.usage.prompt_tokens; tout += r.usage.completion_tokens
     if (r.data) {
       let fixed = 0

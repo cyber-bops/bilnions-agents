@@ -393,3 +393,14 @@ Status: **Implemented. Locally tested only in the authoring sandbox (pure logic,
 - `runner.ts`: gate evaluated once per call before execution; tools run through `runPolicy` with a derived `signal`.
 - Known limit: tools that ignore `ctx.signal` may keep running after a timeout (result discarded). Making them honour it is follow-up work.
 - Not done: Stages 2–9.
+
+## Platform intelligence upgrade — Stage 2 (model gateway)
+
+Status: **Implemented. Locally tested in the authoring sandbox only for pure logic (vitest shim). Not yet verified on the maintainer machine.** Stage 1 was reported verified by the maintainer (vitest passing).
+
+- `api/src/model-registry.ts`: the single registry (capabilities, tier, known prices, preference order), `routeModel` (task needs, availability, budget, cost/quality policy, escalation; returns an auditable decision and never throws), cost estimation, and the provider-independent `ModelRequest/ModelResult/Provider` types. Unknown prices are `null`, never guessed, and a budget cap rejects a model whose price is unknown.
+- Duplicate model lists removed: `groq.ts` PREFERRED, `api.ts` MODELS, `learn.ts` default and `model-profiles.ts` PROFILES now read the registry. Measured quality still lives in `model-profiles.ts`; every profile remains `unmeasured`.
+- Migration `0014_model_calls.sql` (additive, idempotent, rollback noted). `api/src/model-calls.ts` records each model call (tokens, estimated cost, latency, outcome, stand-in) and `costForRun` reports per-run cost. `runner.ts` meters the acting, summarisation, planning and review calls. A failure to record is logged and never fails a run.
+- `api/src/benchmark.ts`: deterministic scorer over any `Provider`, tested with mock providers. **No live benchmark has been run; live results are pending** (needs GROQ_API_KEY; the existing `scripts/benchmark-models.mjs` remains the live harness).
+- Behaviour unchanged by design: model selection in the runner is still governed by `pickModel` and the agent's own model; `routeModel` is available and tested but is not yet driving live selection. Fallback/stand-in handling remains in `groq.ts` (already tested by existing tests).
+- Known limits: `groq.ts` is the Groq adapter but does not yet implement `Provider`; `decision` is not yet populated by the runner; `model_calls` is not yet covered by retention settings; tool-call-level streaming usage is as reported by Groq.

@@ -1,5 +1,6 @@
 import type { Deps } from './env'
 import { think, listModels, bestOf } from './groq'
+import { DEFAULT_MODEL } from './model-registry'
 
 // Learning from the person's edits. When a draft is approved after the person
 // changed it, the draft and what they actually sent are compared, and up to
@@ -28,7 +29,7 @@ export async function learnFromEdit(d: Deps, ws: string, approvalId: number): Pr
   const after = a.type === 'email' ? `Subject: ${a.payload.subject}\n\n${a.payload.body}` : String(a.payload.text ?? '')
   if (before.trim() === after.trim()) return []
 
-  const model = bestOf(await listModels(d).catch(() => [])) ?? 'openai/gpt-oss-120b'
+  const model = bestOf(await listModels(d).catch(() => [])) ?? DEFAULT_MODEL
   const r = await think<{ lessons?: unknown[] }>(d, model, LEARN_SYS, `The ${a.type === 'email' ? 'email' : 'post'} the assistant drafted:\n${before.slice(0, 3000)}\n\nWhat the person sent instead:\n${after.slice(0, 3000)}`, 400)
   const lessons = (r.data?.lessons ?? []).map((x) => String(x).trim().replace(/\s+/g, ' ')).filter((x) => x.length > 8).slice(0, 3).map((x) => `Writing: ${x.slice(0, 200)}`)
   const kept: string[] = []

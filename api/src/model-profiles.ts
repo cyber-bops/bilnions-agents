@@ -9,6 +9,8 @@
 // `api/scripts/benchmark-models.mjs`; it is run manually against live providers
 // and its result is reviewed before a profile changes here.
 
+import { DASHBOARD_MODEL_IDS, entryOf } from './model-registry'
+
 export type Role = 'plan' | 'act' | 'review' | 'extract' | 'write'
 
 export type Profile = {
@@ -31,11 +33,7 @@ export type Profile = {
 }
 
 // Current state: no role has been benchmarked, so nothing is approved.
-export const PROFILES: Profile[] = [
-  { model: 'openai/gpt-oss-120b', provider: 'groq', status: 'unmeasured', approved_roles: [] },
-  { model: 'qwen/qwen3.8-27b', provider: 'groq', status: 'unmeasured', approved_roles: [] },
-  { model: 'openai/gpt-oss-20b', provider: 'groq', status: 'unmeasured', approved_roles: [] },
-]
+export const PROFILES: Profile[] = DASHBOARD_MODEL_IDS.map((model) => ({ model, provider: entryOf(model)?.provider ?? 'groq', status: 'unmeasured' as const, approved_roles: [] as Role[] }))
 
 export function approvedFor(role: Role, available: string[] = []): string | null {
   const hit = PROFILES.find((p) => p.status === 'approved' && p.approved_roles.includes(role) && (!available.length || available.includes(p.model)))
