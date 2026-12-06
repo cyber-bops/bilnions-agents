@@ -40,16 +40,6 @@ export function approvedFor(role: Role, available: string[] = []): string | null
   return hit?.model ?? null
 }
 
-// Pick the model for a role. When routing is off, or no model is approved for
-// the role, the caller's fallback (the agent's configured model) is used. A
-// merely available model never inherits another model's role.
-export function pickModel(role: Role, fallback: string, opts: { enabled: boolean; available?: string[] }): { model: string; routed: boolean; reason: string } {
-  if (!opts.enabled) return { model: fallback, routed: false, reason: 'routing off' }
-  const approved = approvedFor(role, opts.available)
-  if (approved) return { model: approved, routed: true, reason: `approved for ${role}` }
-  return { model: fallback, routed: false, reason: `no model approved for ${role}` }
-}
-
 export function routingEnabled(env: { ICM_MODEL_ROUTING?: string }): boolean {
   return /^(1|true|on|yes)$/i.test(String(env.ICM_MODEL_ROUTING ?? ''))
 }

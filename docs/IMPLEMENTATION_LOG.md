@@ -404,3 +404,18 @@ Status: **Implemented. Locally tested in the authoring sandbox only for pure log
 - `api/src/benchmark.ts`: deterministic scorer over any `Provider`, tested with mock providers. **No live benchmark has been run; live results are pending** (needs GROQ_API_KEY; the existing `scripts/benchmark-models.mjs` remains the live harness).
 - Behaviour unchanged by design: model selection in the runner is still governed by `pickModel` and the agent's own model; `routeModel` is available and tested but is not yet driving live selection. Fallback/stand-in handling remains in `groq.ts` (already tested by existing tests).
 - Known limits: `groq.ts` is the Groq adapter but does not yet implement `Provider`; `decision` is not yet populated by the runner; `model_calls` is not yet covered by retention settings; tool-call-level streaming usage is as reported by Groq.
+
+## Stage 2 integration (follow-up)
+
+Status: **Implemented.** Stage 2 base was reported locally verified by the maintainer (full suite). This follow-up is **not yet verified**; see MANIFEST.
+
+- Runner selection: `api/src/model-select.ts` (`selectModel`) replaces `pickModel` and the old `strongest()`. Order: benchmark-approved profile (only with ICM_MODEL_ROUTING; none approved today) → `routeModel` over the models the account offers, skipping any set aside (busy/failing) → best model on the account → the agent's own model. `pickModel` was removed; `approvedFor` and `routingEnabled` remain. The agent's configured model still drives acting and summarisation (recorded as a `pinned` decision), so agent behaviour is unchanged.
+- `groqProvider(d)` in `groq.ts` implements the shared `Provider`, with the same stand-in and rate-limit handling; Busy/TooBig/Down/missing key/404/empty reply return explicit `errorCode`s, and unexpected errors still throw.
+- Every metered call (planning, acting, summarisation, review) stores its full decision in `model_calls.decision`.
+- Retention: migration `0015_model_calls_retention.sql` adds `expires_at` (default 30 days) and `retention_settings.model_calls_days`; `retention.ts` prunes `model_calls` in bounded batches. As with other tables, changing `model_calls_days` does not yet drive `expires_at` (column default is authoritative; same as existing tables).
+- Tests: `api/test/model-integration.test.ts` (DB). Typechecks: runner.ts, groq.ts, model-select.ts, model-calls.ts, retention.ts, benchmark.ts pass strict `tsc` in the authoring sandbox with only missing-external-module errors filtered (zero errors reported).
+- Not done / limits: `MODEL_ROUTING_POLICY=cost` is untested against a live account; the live benchmark is still pending; `routeModel` selects among models but does not itself retry; reviewing/planning use a fixed token estimate (2500) when checking which models are set aside.
+
+### Stage 2 integration — test correction (after maintainer run: 10/12 passed)
+
+Both failures were test-fixture errors, not gate or adapter bugs. (1) An approved profile is honoured only if the account offers the model; the fake account did not list qwen, so the gate correctly refused it. The fixture now lists it and additional cases prove the gate (flag off, model not offered, other roles). (2) `fakeNet` is scripted and an empty script returns 400; the test supplied no turns. It now scripts turns and the benchmark scorer is asserted end-to-end against the real adapter. One genuine adapter fix: 401/403 now map to `unavailable` instead of `invalid_response`. Status: implemented; **not yet re-run by the maintainer**.

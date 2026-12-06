@@ -66,8 +66,9 @@ export type RouteInput = {
   escalations?: number
 }
 export type Candidate = { model: string; accepted: boolean; reason: string }
+export type DecisionPolicy = RoutingPolicy | 'pinned' | 'approved_profile'
 export type ModelRoutingDecision = {
-  task: TaskCategory; policy: RoutingPolicy; chosen: string | null; estimatedCostUsd: number | null
+  task: TaskCategory; policy: DecisionPolicy; chosen: string | null; estimatedCostUsd: number | null
   escalated: boolean; candidates: Candidate[]; reason: string
 }
 
@@ -110,6 +111,11 @@ export function routeModel(i: RouteInput): ModelRoutingDecision {
     estimatedCostUsd: chosen ? estimateCostUsd(chosen, est) : null,
     reason: chosen ? `${chosen}: ${policy === 'cost' ? 'cheapest' : 'most preferred'} model that meets the needs of ${i.task}` : `no model meets the needs of ${i.task}`,
   }
+}
+
+/** A decision for a model a person or a measured profile chose, so every call has an auditable decision. */
+export function fixedDecision(task: TaskCategory, model: string, policy: 'pinned' | 'approved_profile', reason: string): ModelRoutingDecision {
+  return { task, policy, chosen: model, estimatedCostUsd: null, escalated: false, candidates: [{ model, accepted: true, reason }], reason }
 }
 
 // --- provider-independent interfaces ---------------------------------------

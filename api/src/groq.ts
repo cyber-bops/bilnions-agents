@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { PREFERRED_IDS } from './model-registry'
+import { PREFERRED_IDS, type Provider, type ModelRequest, type ModelResult } from './model-registry'
 
 // Groq speaks the OpenAI chat-completions format, tools included.
 export type Msg =
@@ -262,4 +262,40 @@ export async function think<T>(d: Deps, model: string, system: string, user: str
   try { return { data: JSON.parse(text) as T, usage, model: answered } } catch { /* fall through */ }
   const m = /\{[\s\S]*\}/.exec(text)
   try { return { data: m ? (JSON.parse(m[0]) as T) : null, usage, model: answered } } catch { return { data: null, usage, model: answered } }
+}
+
+// Models set aside right now (busy, failing, used up for the day), for routing.
+export function unavailableModels(models: readonly string[], need: number): string[] {
+  return models.filter((m) => why(m, need) !== null)
+}
+
+/**
+ * The Groq adapter as a shared Provider. Same stand-in, rate-limit and health handling
+ * as chat() and think(); provider failures come back as an explicit errorCode, never a throw.
+ */
+export function groqProvider(d: Deps): Provider {
+  return {
+    name: 'groq',
+    async complete(model: string, req: ModelRequest): Promise<ModelResult> {
+      const t0 = Date.now(), zero = { tokensIn: 0, tokensOut: 0 }
+      const fail = (errorCode: NonNullable<ModelResult['errorCode']>, used = model): ModelResult => ({ ok: false, text: '', model: used, usage: zero, latencyMs: Date.now() - t0, errorCode })
+      if (!d.env.GROQ_API_KEY) return fail('unavailable')
+      const maxTokens = req.maxTokens ?? 900
+      try {
+        const { res: { r, body }, used } = await standIn(d, model, tokensFor({ system: req.system, user: req.user }, maxTokens),
+          (m) => post(d, { model: m, messages: [{ role: 'system', content: req.system }, { role: 'user', content: req.user }], temperature: 0.2, max_tokens: maxTokens }))
+        if (r.status === 404) return fail('not_found', used)
+        // a rejected key or no access is the provider being unusable, not a malformed reply
+        if (r.status === 401 || r.status === 403) return fail('unavailable', used)
+        const text = body.choices?.[0]?.message?.content ?? ''
+        if (!r.ok || !text) return fail('invalid_response', used)
+        return { ok: true, text, model: used, usage: { tokensIn: body.usage?.prompt_tokens ?? 0, tokensOut: body.usage?.completion_tokens ?? 0 }, latencyMs: Date.now() - t0 }
+      } catch (e) {
+        if (e instanceof Busy) return fail('busy')
+        if (e instanceof TooBig) return fail('too_big')
+        if (e instanceof Down) return fail('down')
+        throw e // an unexpected bug is not a provider failure; do not hide it
+      }
+    },
+  }
 }

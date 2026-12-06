@@ -30,6 +30,8 @@ export type Env = {
   ICM_ENABLED?: string
   // ICM: route plan/act/review by measured model profiles. Off by default.
   ICM_MODEL_ROUTING?: string
+  // Model routing policy: 'quality' (default, most preferred acceptable model) or 'cost' (cheapest acceptable by known price).
+  MODEL_ROUTING_POLICY?: string
   APP_URL?: string
   WEBSITE_URL?: string         // the website in every email's footer
   SOCIAL_LINKEDIN?: string

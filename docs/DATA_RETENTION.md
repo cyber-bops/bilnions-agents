@@ -13,6 +13,7 @@
 | `contact_evidence` | Per-field provenance for a contact | **730 days (2 years)** | Provenance supports trust and disputes; kept longer than raw candidates but still bounded. |
 | `tool_calls` | Tool name, args, result, duration, error | **30 days** | Operational debugging and cost/latency analysis. Results may contain third-party text; short retention reduces exposure. |
 | `run_events` | Structured activity events | **30 days** | Operational replay/debugging. The user-facing `steps` record remains as before. |
+| `model_calls` | Model, tokens, estimated cost, latency, outcome, routing decision | **30 days** | Cost and routing audit. Holds no prompt or reply text. Migration `0015`; pruned by the same job. |
 
 `expires_at` is stored on every row and is the authoritative per-row expiry. The defaults above are also written into `retention_settings` for each workspace. Changing a setting affects rows inserted after the change; existing rows keep the expiry they were written with unless an operator explicitly backfills them. Setting `expires_at = NULL` is reserved for an explicit legal hold and is never done automatically.
 
