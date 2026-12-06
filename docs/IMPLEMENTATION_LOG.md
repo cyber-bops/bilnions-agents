@@ -382,3 +382,14 @@ Safe fetcher for every model- or record-supplied URL, strict tool arguments, evi
 website, fail-closed auto-approval. No migration. See `docs/STAGE0_SECURITY_HOTFIX.md` and
 `docs/SECURITY_SSRF.md`. 129 DB-free tests passed locally under a vitest-API shim; the DB-backed tests
 were written but not run (no PostgreSQL in the authoring sandbox).
+
+## Platform intelligence upgrade — Stage 1 (tool registry)
+
+Status: **Implemented. Locally tested only in the authoring sandbox (pure logic, vitest shim). Not yet verified on the maintainer machine.**
+
+- Phase C evidence unchanged (345 passed / 2 skipped, migration 0013 applied, Worker 1f317265). **Production queue execution has not been verified end-to-end.**
+- `api/src/tool-registry.ts`: policy (risk, side effect, approval gate, timeout, retry) for all 28 tools; `gateTool` refuses unregistered, non-allowlisted, financial and administrative tools.
+- Timeout/retry safety: a timeout does not prove work stopped. Each attempt gets an AbortSignal that is aborted at the deadline; a short grace period reports whether it settled; late results are discarded. Side-effect tools get one attempt and a timeout is reported as UNKNOWN outcome (error code `tool_timeout_unknown_outcome`, model told to check state, not repeat). Read tools are retried once only if the first attempt is confirmed stopped, so two attempts never overlap. Most existing tools ignore the signal, so in practice a hung read is not retried. Outer cancellation stops retries.
+- `runner.ts`: gate evaluated once per call before execution; tools run through `runPolicy` with a derived `signal`.
+- Known limit: tools that ignore `ctx.signal` may keep running after a timeout (result discarded). Making them honour it is follow-up work.
+- Not done: Stages 2–9.

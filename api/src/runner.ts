@@ -10,6 +10,7 @@ import { Cancelled, abortable, renewLease, watchCancel, cancelRunWork } from './
 import { recoveryConfig } from './recovery'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
 import { parseToolArgs } from './tool-args'
+import { gateTool, runPolicy, ToolTimeout, TOOL_POLICY } from './tool-registry'
 import { resolveBudget, type RunBudget } from './budget'
 import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
 import { pickModel, routingEnabled } from './model-profiles'
@@ -369,6 +370,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       const args: any = parsed?.ok ? parsed.args : {}
       return { call, args, tool, invalid: parsed && !parsed.ok ? parsed.error : null }
     })
+    const gates = prepared.map((p) => (p.tool ? gateTool(p.call.function.name, tools.map((t) => t.spec.function.name)) : null))
     const outs: string[] = new Array(prepared.length)
     let cancelledNow = false
     const runOne = async (i: number) => {
@@ -386,6 +388,12 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, { rejected: true, raw: String(call.function.arguments ?? '').slice(0, 500) })
         if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs: 0 })
         await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
+      } else if (gates[i] && !gates[i]!.ok) {
+        // enforced in code: unregistered, not allowlisted or forbidden-risk tools never run
+        const g = gates[i] as { ok: false; code: string; error: string }
+        out = `${call.function.name} was not run: ${g.error}`
+        ok = false; errorCode = g.code
+        await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
       } else if (cancelledNow || !(await renewLease(d, ws, runId, run.attempt, LOCK_SEC))) {
         // checked between tools and before every tool that could have a side effect
         cancelledNow = true
@@ -400,9 +408,17 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, args)
         await recordEvent(d, ws, runId, 'tool_start', { tool: call.function.name, args }, { turn: run.turns, attempt: run.attempt })
         try {
-          out = await abortable(tool.run(ctx, args), cancel.signal)
+          const pol = TOOL_POLICY[call.function.name]
+          out = await abortable(runPolicy(call.function.name, pol, (sig) => tool.run({ ...ctx, signal: sig }, args), { signal: cancel.signal }), cancel.signal)
         } catch (e) {
           if (e instanceof Cancelled) { cancelledNow = true; out = 'The run was stopped before this finished; nothing more was saved.'; ok = false; errorCode = 'cancelled' }
+          else if (e instanceof ToolTimeout) {
+            const unknown = TOOL_POLICY[call.function.name]?.sideEffect
+            out = unknown
+              ? `${call.function.name} timed out after ${e.ms}ms and its outcome is UNKNOWN. It was not retried. Do not repeat it: check the current state with a read tool first.`
+              : `${call.function.name} timed out after ${e.ms}ms${e.settled ? '' : ' and may still be finishing'}. Try a different approach or tell the user it is incomplete.`
+            ok = false; errorCode = unknown ? 'tool_timeout_unknown_outcome' : 'tool_timeout'
+          }
           else { out = `The tool failed: ${(e as Error).message}`; ok = false; errorCode = 'tool_error' }
         }
         const durationMs = Date.now() - started
