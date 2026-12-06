@@ -40,6 +40,27 @@ npx wrangler deploy
 Who can sign in is set in `ALLOWED_EMAILS` in `api/wrangler.toml`
 (comma-separated). The other addresses are set there too.
 
+Optional flags, off unless set:
+
+- `ICM_ENABLED=1` loads the selected workflow's declared context into a run.
+  Without it, runs behave exactly as before.
+- `ICM_MODEL_ROUTING=1` allows plan/review to use a model approved for that
+  role. No model is approved until a benchmark is recorded, so it has no
+  effect yet.
+- `EMAIL_VERIFY_API_KEY` enables mailbox verification. Without it, an email
+  stops at `domain_verified` and is never marked `verified`.
+
+After editing a workflow manifest, contract, or shared reference, regenerate
+the runtime registry before deploying:
+
+```sh
+node api/scripts/generate-icm-registry.mjs
+node _tools/validate_icm.mjs
+```
+
+The migrations `0008`–`0011` are additive. Apply them before deploying a Worker
+that uses discovery or run events.
+
 ## 4. The dashboard (a Worker serving static files)
 
 1. DNS: in Cloudflare, go to usezome.com → DNS and add a record. Type `AAAA`,
@@ -88,8 +109,12 @@ KEY=$(openssl rand -hex 32); printf %s "$KEY" | npx wrangler secret put ZOME_API
 Zome must be running the version with ADR-0072 (`treasury` merged into `main`
 and deployed). To revoke access, unset `ZOME_AGENTS_KEY_SHA256` on Fly.
 
-## Check it works
+## Operations
 
+Deploy order, migrations, what to watch, recovery and rollback are in
+[docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+## Check it works
 1. Open https://agents.usezome.com and sign in with the code that is emailed
    to you.
 2. Connectors should show Groq and Email as connected.

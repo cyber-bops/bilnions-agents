@@ -142,10 +142,10 @@ describe('a run', () => {
     expect(await sql('select * from approvals')).toHaveLength(1)
   })
 
-  it('sends at once when approvals are switched off', async () => {
+  it('sends at once when approvals are switched off and the address is verified', async () => {
     await sql(`update agents set approvals = false where kind = 'dome'`)
     const ct = await addContact('Auto Clinic', 'auto@x.example')
-    await sql(`update contacts set email_source = 'website' where id = $1`, [ct])
+    await sql(`update contacts set email_source = 'website', email_status = 'verified' where id = $1`, [ct])
     const net = fakeNet({ model: [{ calls: [{ name: 'draft_email', args: { contact_id: ct, subject: 'Hi', body: 'Hello' } }] }, { content: 'done' }] })
     const d = makeDeps(net)
     const id = await startRun(d, 'zome', 'dome', 'write', 'ask')

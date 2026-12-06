@@ -12,6 +12,13 @@ export type Env = {
   // Zome's read-only window for agents (Zome ADR-0072)
   ZOME_API_KEY?: string
   TAVILY_API_KEY?: string
+  // optional mailbox verification provider; without it, an email can reach
+  // syntax_valid or domain_verified but never verified
+  EMAIL_VERIFY_API_KEY?: string
+  // ICM: load the selected workflow's declared context. Off by default.
+  ICM_ENABLED?: string
+  // ICM: route plan/act/review by measured model profiles. Off by default.
+  ICM_MODEL_ROUTING?: string
   APP_URL?: string
   WEBSITE_URL?: string         // the website in every email's footer
   SOCIAL_LINKEDIN?: string

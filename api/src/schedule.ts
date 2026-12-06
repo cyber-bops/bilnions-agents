@@ -1,6 +1,8 @@
 import type { Deps } from './env'
 import { lagos, LAGOS_OFFSET_MIN } from './util'
 import { startRun, execute, advance } from './runner'
+import { recoverSending } from './approvals'
+import { cleanupExpired } from './retention'
 
 // Schedules are the presets the dashboard offers, read in Lagos time:
 //   "Only when I ask", "Every day at 09:00", "Weekdays at 08:30", "Mondays at 10:00"
@@ -62,16 +64,25 @@ export async function runDueAgents(d: Deps, ws: string): Promise<number[]> {
 }
 
 // Runs the browser stopped driving (the tab closed) are carried on here; a run
-// still going after 30 minutes is stopped.
+// still going after 30 minutes is stopped. A heartbeat is the liveness mark:
+// a Worker that is still working keeps it fresh, so recovery does not steal a
+// turn from it.
 export async function resumeRuns(d: Deps, ws: string): Promise<{ resumed: number; failed: number }> {
   const now = d.now().getTime()
+  // A claimed send with no result is ambiguous, never silently retried.
+  await recoverSending(d, ws)
   const old = await d.sql<{ id: number }>(
-    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3
-       where workspace_id = $1 and status = 'running' and coalesce(touched_at, started_at) < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
+    `update runs set status = 'failed', error = 'The run took too long and was stopped', finished_at = $3, heartbeat_at = null
+       where workspace_id = $1 and status = 'running' and coalesce(heartbeat_at, touched_at, started_at) < $2 returning id`, [ws, new Date(now - 30 * 60_000), d.now()])
   for (const r of old) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'The run took too long and was stopped', 'failed')`, [r.id])
   const idle = await d.sql<{ id: number }>(
-    `select id from runs where workspace_id = $1 and status = 'running' and coalesce(touched_at, started_at) < $2 and (lock_until is null or lock_until < $3) order by id limit 5`,
+    `select id from runs where workspace_id = $1 and status = 'running'
+        and coalesce(heartbeat_at, touched_at, started_at) < $2 and (lock_until is null or lock_until < $3)
+      order by id limit 5`,
     [ws, new Date(now - 60_000), d.now()])
   for (const r of idle) await execute(d, ws, Number(r.id))
+  // Expired raw records are pruned here; the canonical contact and message
+  // rows are not touched by retention.
+  await cleanupExpired(d, ws)
   return { resumed: idle.length, failed: old.length }
 }

@@ -1,0 +1,27 @@
+# Local Postgres for the API integration tests.
+#
+# The test suite drops and recreates the `public` schema before every test and
+# applies every file in `migrations/` in order, so this database only needs to
+# exist; it does not need seed data or a persistent volume.
+#
+#   docker compose -f docker-compose.test.yml up -d --wait
+#   cd api && DATABASE_URL_TEST=postgres://za:za@localhost:5432/zome_agents_test npm test
+#   docker compose -f docker-compose.test.yml down -v
+#
+# The credentials match the default in api/test/helpers.ts.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: za
+      POSTGRES_PASSWORD: za
+      POSTGRES_DB: zome_agents_test
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U za -d zome_agents_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /var/lib/postgresql/data

@@ -1,0 +1,152 @@
+{
+  "$schema": "../../_schemas/context-manifest.schema.json",
+  "id": "50_social_intelligence",
+  "name": "Social intelligence",
+  "version": 1,
+  "status": "contract",
+  "priority": 50,
+  "owner": "Marketing",
+  "objective": "Research public social content and current facts, find a useful angle, and draft a post for approval without publishing.",
+  "task_types": ["research a topic", "draft a LinkedIn, X or Instagram post", "find a timely angle from public sources"],
+  "agents": ["capsule"],
+  "required_files": [
+    { "path": "workflows/50_social_intelligence/CONTEXT.md", "role": "contract", "mandatory": true, "inject": "summary" },
+    { "path": "_shared/governance.md", "role": "governance", "mandatory": true, "inject": "full" },
+    { "path": "_shared/voice.md", "role": "reference", "mandatory": true, "inject": "full" },
+    { "path": "_shared/company.md", "role": "reference", "mandatory": true, "inject": "summary" }
+  ],
+  "optional_references": [
+    { "path": "knowledge/healthcare.md", "role": "reference", "mandatory": false, "inject": "summary" },
+    { "path": "_shared/quality/checks.md", "role": "reference", "mandatory": false, "inject": "summary" }
+  ],
+  "agent_instructions": {
+    "capsule": "Draft only; publishing is manual. Never invent a story, figure or testimonial. Do not target people on health, money, religion or politics."
+  },
+  "required_schemas": ["approvals", "run_events"],
+  "dependencies": {
+    "workflows": [],
+    "tables": ["approvals", "run_events"],
+    "tools": ["search_web", "search_socials", "read_website", "draft_post", "read_skill", "read_workflow"]
+  },
+  "context_budget": {
+    "max_input_tokens": 24000,
+    "max_output_tokens": 1500,
+    "role_budgets": { "plan": 6000, "act": 24000, "review": 12000, "extract": 8000 },
+    "mandatory_overflow": "fail"
+  },
+  "model_roles": { "plan": "strongest available", "act": "agent model", "review": "strongest available" },
+  "stages": [
+    {
+      "id": "01_brief",
+      "name": "Clarify topic, audience, channel and goal",
+      "execution": "DETERMINISTIC",
+      "input": ["topic", "audience", "channel", "goal"],
+      "output": ["brief"],
+      "validation": ["one audience", "one goal", "supported channel"],
+      "failure": { "persist": "brief as given", "retry": "0", "report": "what is missing" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 5, "tokens": 0 },
+      "observability": { "events": ["social_briefed"], "tool_calls": false }
+    },
+    {
+      "id": "02_research",
+      "name": "Find public, current facts with sources",
+      "execution": "HYBRID",
+      "input": ["brief"],
+      "output": ["sourced findings"],
+      "validation": ["every fact has a URL and date"],
+      "failure": { "persist": "what loaded", "retry": "one source retry", "report": "source unavailable" },
+      "retry": 1,
+      "side_effect": "external_read",
+      "approval": "none",
+      "budget": { "tool_calls": 6, "wall_clock_seconds": 90, "tokens": 0 },
+      "observability": { "events": ["social_researched"], "tool_calls": true }
+    },
+    {
+      "id": "03_angle",
+      "name": "Choose one useful angle",
+      "execution": "LLM",
+      "input": ["brief", "sourced findings"],
+      "output": ["angle", "reason"],
+      "validation": ["no sensitive targeting", "no invented story", "supported by a source"],
+      "failure": { "persist": "findings", "retry": "0", "report": "no angle without a source" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 20, "tokens": 800 },
+      "observability": { "events": ["social_angled"], "tool_calls": false }
+    },
+    {
+      "id": "04_draft",
+      "name": "Write the post",
+      "execution": "LLM",
+      "input": ["angle", "voice rules", "channel"],
+      "output": ["approvals row"],
+      "validation": ["channel length", "one point", "no unsupported claim"],
+      "failure": { "persist": "no draft", "retry": "0", "report": "could not draft" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1200 },
+      "observability": { "events": ["social_drafted"], "tool_calls": false }
+    },
+    {
+      "id": "05_self_check",
+      "name": "Check claims, voice and AI tells",
+      "execution": "DETERMINISTIC",
+      "input": ["draft", "sources"],
+      "output": ["pass/fail", "reasons"],
+      "validation": ["no unsupported claim", "no sensitive targeting", "no AI tells"],
+      "failure": { "persist": "draft kept pending", "retry": "0", "report": "what failed" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 5, "tokens": 0 },
+      "observability": { "events": ["social_checked"], "tool_calls": false }
+    },
+    {
+      "id": "06_review",
+      "name": "Second pair of eyes",
+      "execution": "LLM",
+      "input": ["draft", "rules", "sources"],
+      "output": ["fixed draft or pass"],
+      "validation": ["valid JSON", "no invented defect"],
+      "failure": { "persist": "draft unchanged", "retry": "0", "report": "review unavailable" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1800 },
+      "observability": { "events": ["social_reviewed"], "tool_calls": false }
+    },
+    {
+      "id": "07_approval",
+      "name": "Wait for a person",
+      "execution": "HUMAN_APPROVAL",
+      "input": ["pending post approval"],
+      "output": ["approved or declined"],
+      "validation": ["no publish before approval"],
+      "failure": { "persist": "pending", "retry": "0", "report": "what is waiting" },
+      "retry": 0,
+      "side_effect": "external_send",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 300, "tokens": 0 },
+      "observability": { "events": ["approval_requested", "approval_decided"], "tool_calls": false }
+    }
+  ],
+  "acceptance_criteria": [
+    "No post is published by the runtime; publishing is manual.",
+    "No invented fact, figure, testimonial, or quote.",
+    "No targeting on health, money, religion, politics, or ethnicity.",
+    "The post fits the channel and has one clear point."
+  ],
+  "benchmark_tasks": [
+    "Post with an unsupported figure is caught.",
+    "Post targeting a sensitive trait is rejected.",
+    "Clean post passes without invented review notes.",
+    "Source-down task reports the gap instead of inventing."
+  ],
+  "approval": { "default": "required", "auto_send": "never", "notes": "Publishing is manual; there is no auto-publish path." },
+  "retention": { "jobs_days": 90, "candidates_days": 30, "evidence_days": 730 }
+}

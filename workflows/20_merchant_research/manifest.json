@@ -1,0 +1,127 @@
+{
+  "$schema": "../../_schemas/context-manifest.schema.json",
+  "id": "20_merchant_research",
+  "name": "Merchant research",
+  "version": 1,
+  "status": "contract",
+  "priority": 20,
+  "owner": "Growth",
+  "objective": "Understand a saved merchant before outreach and produce a short, sourced brief that separates facts, findings, inferences, and unknowns.",
+  "task_types": [
+    "research one saved contact",
+    "refresh a stale contact",
+    "prepare a brief before outreach"
+  ],
+  "agents": ["dome"],
+  "required_files": [
+    { "path": "workflows/20_merchant_research/CONTEXT.md", "role": "contract", "mandatory": true, "inject": "summary" },
+    { "path": "_shared/governance.md", "role": "governance", "mandatory": true, "inject": "full" },
+    { "path": "_shared/company.md", "role": "reference", "mandatory": true, "inject": "summary" },
+    { "path": "_shared/voice.md", "role": "reference", "mandatory": false, "inject": "summary" }
+  ],
+  "optional_references": [
+    { "path": "knowledge/healthcare.md", "role": "reference", "mandatory": false, "inject": "summary" },
+    { "path": "_shared/quality/checks.md", "role": "reference", "mandatory": false, "inject": "summary" }
+  ],
+  "agent_instructions": {
+    "dome": "Research only. Do not draft or send. Every claim in the brief names its source or is labelled unknown."
+  },
+  "required_schemas": ["contacts", "contact_evidence", "run_events"],
+  "dependencies": {
+    "workflows": ["10_merchant_discovery"],
+    "tables": ["contacts", "contact_evidence", "run_events"],
+    "tools": ["list_contacts", "read_website", "search_web", "search_socials", "find_email", "read_messages", "verify_contact", "note"]
+  },
+  "context_budget": {
+    "max_input_tokens": 24000,
+    "max_output_tokens": 1500,
+    "role_budgets": { "plan": 6000, "act": 24000, "review": 12000, "extract": 8000 },
+    "mandatory_overflow": "fail"
+  },
+  "model_roles": { "plan": "strongest available", "act": "agent model", "review": "strongest available" },
+  "stages": [
+    {
+      "id": "01_select",
+      "name": "Load the contact and its evidence",
+      "execution": "DETERMINISTIC",
+      "input": ["contacts.id"],
+      "output": ["working contact record", "existing evidence"],
+      "validation": ["contact exists in this workspace"],
+      "failure": { "persist": "nothing", "retry": "0", "report": "no such contact" },
+      "retry": 0,
+      "side_effect": "read",
+      "approval": "none",
+      "budget": { "tool_calls": 1, "wall_clock_seconds": 10, "tokens": 0 },
+      "observability": { "events": ["research_started"], "tool_calls": true }
+    },
+    {
+      "id": "02_read",
+      "name": "Read the site, search, socials and prior email",
+      "execution": "HYBRID",
+      "input": ["contacts.website", "contacts.business", "messages"],
+      "output": ["sourced findings"],
+      "validation": ["every finding has a URL or record id"],
+      "failure": { "persist": "what loaded", "retry": "one page retry", "report": "source unavailable" },
+      "retry": 1,
+      "side_effect": "external_read",
+      "approval": "none",
+      "budget": { "tool_calls": 8, "wall_clock_seconds": 120, "tokens": 0 },
+      "observability": { "events": ["research_source_read", "research_source_failed"], "tool_calls": true }
+    },
+    {
+      "id": "03_extract",
+      "name": "Extract facts and open questions",
+      "execution": "LLM",
+      "input": ["sourced findings"],
+      "output": ["research note fields"],
+      "validation": ["every claim is fact/finding/inference/unknown", "no invented detail"],
+      "failure": { "persist": "raw findings", "retry": "0", "report": "could not summarise" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1200 },
+      "observability": { "events": ["research_extracted"], "tool_calls": false }
+    },
+    {
+      "id": "04_verify",
+      "name": "Run deterministic checks",
+      "execution": "DETERMINISTIC",
+      "input": ["contacts.email", "contacts.phone", "contacts.website"],
+      "output": ["contacts.*_status", "contact_evidence"],
+      "validation": ["status in vocabulary", "verified only with a provider"],
+      "failure": { "persist": "prior status", "retry": "0", "report": "check unavailable" },
+      "retry": 0,
+      "side_effect": "external_read",
+      "approval": "none",
+      "budget": { "tool_calls": 2, "wall_clock_seconds": 30, "tokens": 0 },
+      "observability": { "events": ["research_verified"], "tool_calls": true }
+    },
+    {
+      "id": "05_summarise",
+      "name": "Write the short brief",
+      "execution": "LLM",
+      "input": ["research note fields"],
+      "output": ["runs.answer"],
+      "validation": ["no invented fact", "unknowns stated", "no outreach draft"],
+      "failure": { "persist": "deterministic summary", "retry": "0", "report": "brief limited to known facts" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 20, "tokens": 1200 },
+      "observability": { "events": ["research_reported"], "tool_calls": false }
+    }
+  ],
+  "acceptance_criteria": [
+    "Every material claim in the brief is sourced or labelled unknown.",
+    "No contact detail is invented.",
+    "A public email is never described as verified without a provider check.",
+    "The brief is short, plain, and useful before a first email."
+  ],
+  "benchmark_tasks": [
+    "Contact with a site and prior email: every fact names its source.",
+    "Contact with no site: unknowns are stated instead of guessed.",
+    "Name collision: flagged, not merged."
+  ],
+  "approval": { "default": "required", "auto_send": "never", "notes": "Research never sends." },
+  "retention": { "jobs_days": 90, "candidates_days": 30, "evidence_days": 730 }
+}

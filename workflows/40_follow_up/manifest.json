@@ -1,0 +1,138 @@
+{
+  "$schema": "../../_schemas/context-manifest.schema.json",
+  "id": "40_follow_up",
+  "name": "Follow-up",
+  "version": 1,
+  "status": "contract",
+  "priority": 40,
+  "owner": "Growth",
+  "objective": "Follow up on threads that have not replied, add something new each time, and stop on reply, stop request, or do-not-contact.",
+  "task_types": ["find due follow-ups", "draft a follow-up", "stop a sequence after a reply"],
+  "agents": ["dome", "clock"],
+  "required_files": [
+    { "path": "workflows/40_follow_up/CONTEXT.md", "role": "contract", "mandatory": true, "inject": "summary" },
+    { "path": "_shared/governance.md", "role": "governance", "mandatory": true, "inject": "full" },
+    { "path": "_shared/voice.md", "role": "reference", "mandatory": true, "inject": "full" },
+    { "path": "_shared/company.md", "role": "reference", "mandatory": true, "inject": "summary" }
+  ],
+  "optional_references": [
+    { "path": "_shared/quality/checks.md", "role": "reference", "mandatory": false, "inject": "summary" }
+  ],
+  "agent_instructions": {
+    "dome": "Only follow up where there is no reply and no stop. Each follow-up adds something new and stands alone.",
+    "clock": "Only follow up where there is no reply and no stop. Each follow-up adds something new and stands alone."
+  },
+  "required_schemas": ["contacts", "messages", "approvals", "do_not_contact", "run_events"],
+  "dependencies": {
+    "workflows": ["30_merchant_outreach"],
+    "tables": ["contacts", "messages", "approvals", "do_not_contact"],
+    "tools": ["read_messages", "list_contacts", "draft_email", "read_skill", "read_workflow"]
+  },
+  "context_budget": {
+    "max_input_tokens": 24000,
+    "max_output_tokens": 1500,
+    "role_budgets": { "plan": 6000, "act": 24000, "review": 12000, "extract": 8000 },
+    "mandatory_overflow": "fail"
+  },
+  "model_roles": { "plan": "strongest available", "act": "agent model", "review": "strongest available" },
+  "stages": [
+    {
+      "id": "01_due",
+      "name": "Find threads due for a follow-up",
+      "execution": "DETERMINISTIC",
+      "input": ["messages", "contacts.last_touch_at", "contacts.stage"],
+      "output": ["candidate list"],
+      "validation": ["gap rule passes", "maximum count not exceeded"],
+      "failure": { "persist": "nothing", "retry": "0", "report": "no due threads" },
+      "retry": 0,
+      "side_effect": "read",
+      "approval": "none",
+      "budget": { "tool_calls": 2, "wall_clock_seconds": 15, "tokens": 0 },
+      "observability": { "events": ["followup_due"], "tool_calls": true }
+    },
+    {
+      "id": "02_thread",
+      "name": "Check reply, stop and DNC",
+      "execution": "DETERMINISTIC",
+      "input": ["messages", "do_not_contact"],
+      "output": ["eligible thread"],
+      "validation": ["no reply", "no stop", "not DNC"],
+      "failure": { "persist": "skip reason", "retry": "0", "report": "thread skipped" },
+      "retry": 0,
+      "side_effect": "read",
+      "approval": "none",
+      "budget": { "tool_calls": 1, "wall_clock_seconds": 10, "tokens": 0 },
+      "observability": { "events": ["followup_skipped"], "tool_calls": true }
+    },
+    {
+      "id": "03_draft",
+      "name": "Write a follow-up that adds something new",
+      "execution": "LLM",
+      "input": ["thread", "voice rules", "evidence"],
+      "output": ["approvals row"],
+      "validation": ["stands alone", "new angle or fact", "no invented claim"],
+      "failure": { "persist": "no draft", "retry": "0", "report": "could not draft" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1200 },
+      "observability": { "events": ["followup_drafted"], "tool_calls": false }
+    },
+    {
+      "id": "04_self_check",
+      "name": "Check claims, voice and duplicate",
+      "execution": "DETERMINISTIC",
+      "input": ["draft", "evidence", "do_not_contact"],
+      "output": ["pass/fail", "reasons"],
+      "validation": ["no unsupported claim", "no duplicate", "no AI tells"],
+      "failure": { "persist": "draft kept pending", "retry": "0", "report": "what failed" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 5, "tokens": 0 },
+      "observability": { "events": ["followup_checked"], "tool_calls": false }
+    },
+    {
+      "id": "05_review",
+      "name": "Second pair of eyes",
+      "execution": "LLM",
+      "input": ["draft", "rules", "evidence"],
+      "output": ["fixed draft or pass"],
+      "validation": ["valid JSON", "no invented defect"],
+      "failure": { "persist": "draft unchanged", "retry": "0", "report": "review unavailable" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1800 },
+      "observability": { "events": ["followup_reviewed"], "tool_calls": false }
+    },
+    {
+      "id": "06_approval",
+      "name": "Wait for a person",
+      "execution": "HUMAN_APPROVAL",
+      "input": ["pending approval"],
+      "output": ["approved or declined"],
+      "validation": ["no send before approval", "verified gate for auto-send"],
+      "failure": { "persist": "pending or failed state", "retry": "bounded recovery", "report": "what is waiting" },
+      "retry": 1,
+      "side_effect": "external_send",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 300, "tokens": 0 },
+      "observability": { "events": ["approval_requested", "approval_decided", "send_sent", "send_ambiguous"], "tool_calls": false }
+    }
+  ],
+  "acceptance_criteria": [
+    "No follow-up is drafted after a reply, a stop request, or a DNC match.",
+    "Each follow-up adds something new and stands alone.",
+    "The maximum follow-up count is enforced.",
+    "No follow-up is sent without approval unless the verified-email gate passes."
+  ],
+  "benchmark_tasks": [
+    "Thread with a reply is skipped.",
+    "DNC contact is skipped before the draft.",
+    "Follow-up with no new content is rejected.",
+    "Maximum follow-up count is enforced."
+  ],
+  "approval": { "default": "required", "auto_send": "verified_only", "notes": "Auto-send requires approvals disabled, verified email, and a known source." },
+  "retention": { "jobs_days": 90, "candidates_days": 30, "evidence_days": 730 }
+}

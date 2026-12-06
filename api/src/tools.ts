@@ -2,7 +2,14 @@ import type { Deps } from './env'
 import { MEETING_STATUS, parseLagos, fmtLagos, lagosMidnight, meetingsBetween, meetingLine } from './meetings'
 import type { ToolSpec } from './groq'
 import { EMAIL_RE, lagos, LAGOS_OFFSET_MIN } from './util'
+import {
+  normaliseName, normaliseEmail, normaliseDomain, normalisePhone, phoneSyntax,
+  emailVerification, websiteReachable,
+} from './verification'
 import * as zome from './zome'
+import * as discovery from './discovery'
+import { listWorkflows, manifest, readFile, describeWorkflow } from './icm'
+import { recordEvent } from './events'
 
 // What an agent can do. Each tool says what it does in plain words (that line
 // becomes a step in the run), checks its input, and returns text for the model.
@@ -14,7 +21,11 @@ import * as zome from './zome'
 // saved if it appeared there, so the model cannot make one up.
 export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
 export type Plan = { goal: string; done_when: string; steps: PlanStep[] }
-export type Ctx = { d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; plan?: Plan | null }
+export type Ctx = {
+  d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; plan?: Plan | null
+  // the current attempt, so a tool write can be fenced to the turn that owns it
+  attempt: number; turn: number; toolCallsUsed: () => number
+}
 
 export const untrusted = (source: string, text: string) =>
   `<untrusted source="${source}">\n${text.replace(/<\/?untrusted[^>]*>/gi, '')}\n</untrusted>`
@@ -143,16 +154,61 @@ const searchPlaces: Tool = {
   },
 }
 
+// Where a value came from, from the untrusted blocks already seen this run.
+// This is deliberately simple: it records the nearest declared source, and
+// falls back to "manual" rather than inventing provenance.
+function sourceForValue(seen: string, value: string | null | undefined): { source: string; method: string } {
+  const v = String(value ?? '').trim()
+  if (!v) return { source: 'manual', method: 'model_inference' }
+  const at = seen.toLowerCase().indexOf(v.toLowerCase())
+  if (at < 0) return { source: 'manual', method: 'model_inference' }
+  const tags = [...seen.slice(0, at).matchAll(/<untrusted source="([^"]+)">/g)]
+  const raw = tags.at(-1)?.[1] ?? 'manual'
+  const map: Record<string, string> = {
+    openstreetmap: 'osm', google_places: 'google', google: 'google', 'web search': 'tavily',
+    tavily: 'tavily', website: 'website', 'social pages': 'social', social: 'social', email: 'email',
+  }
+  const source = map[raw] ?? 'manual'
+  const method = source === 'website' ? 'page_extract' : source === 'tavily' || source === 'social' ? 'search_snippet' : source === 'manual' ? 'model_inference' : 'listing'
+  return { source, method }
+}
+
+async function recordEvidence(c: Ctx, contactId: number, values: { field: string; value: string | null | undefined }[]): Promise<void> {
+  for (const { field, value } of values) {
+    const v = String(value ?? '').trim()
+    if (!v) continue
+    const from = sourceForValue(c.seen, v)
+    await c.d.sql(
+      `insert into contact_evidence (workspace_id, contact_id, field, value, source, method, confidence, verified)
+       values ($1, $2, $3, $4, $5, $6, $7, false)`,
+      [c.ws, contactId, field, v.slice(0, 500), from.source, from.method, from.source === 'manual' ? 0.35 : 0.65])
+  }
+}
+
 const saveContact: Tool = {
   spec: fn('save_contact', 'Save a business as a contact. Skips it if it is already saved.', {
     business: str('Business name'), email: str('Email, if known'), phone: str('Phone, if known'), area: str('Area or address'), website: str('Website, if known'), place_id: str('Google place id, if from search_places'),
   }, ['business']),
   icon: 'check', step: (a) => `Saving ${a.business} as a contact`,
   async run(c, a) {
-    let email = a.email && EMAIL_RE.test(a.email) ? String(a.email).toLowerCase() : null
     let note = ''
+    let email = a.email ? normaliseEmail(a.email) : null
     // only an address a tool actually returned in this run
-    if (email && !c.seen.toLowerCase().includes(email)) { note = ` The email ${email} was left out: it did not come from a search or a website in this run.`; email = null }
+    if (a.email && !email) { note += ` The email ${String(a.email).slice(0, 80)} was left out: it is not a valid address.`; }
+    else if (email && !c.seen.toLowerCase().includes(email)) { note += ` The email ${email} was left out: it did not come from a search or a website in this run.`; email = null }
+    let phone = a.phone ? String(a.phone).trim().slice(0, 80) : null
+    if (phone && !phoneSyntax(phone)) { note += ` The phone ${phone.slice(0, 40)} was left out: it is not a valid number.`; phone = null }
+    const website = a.website ? String(a.website).trim().slice(0, 300) : null
+    const normalName = normaliseName(a.business)
+    const normalDomain = normaliseDomain(website)
+    const normalPhone = normalisePhone(phone)
+    const emailStatus = email ? 'syntax_valid' : (a.email ? 'invalid' : 'unknown')
+    const phoneStatus = phone ? 'syntax_valid' : (a.phone ? 'unknown' : 'unknown')
+    const websiteStatus = website ? 'found' : 'unknown'
+    const emailSource = email ? sourceForValue(c.seen, email).source : null
+    const [job] = await c.d.sql<{ id: number }>(`select id from discovery_jobs where workspace_id = $1 and run_id = $2 order by id desc limit 1`, [c.ws, c.runId])
+    const jobId = job ? Number(job.id) : null
+
     // the same business already saved: by place, email, or name (capitals, spaces and punctuation ignored)
     const key = String(a.business).toLowerCase().replace(/[^a-z0-9]+/g, '')
     const [ex] = await c.d.sql<{ id: number; email: string | null; phone: string | null; area: string | null; website: string | null }>(
@@ -168,18 +224,72 @@ const saveContact: Tool = {
         const [taken] = await c.d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [c.ws, email, ex.id])
         if (taken) return `Already a contact (${ex.id}); ${email} belongs to another contact, so nothing was changed.`
       }
-      const phone = set('phone', ex.phone, a.phone), area = set('area', ex.area, a.area), website = set('website', ex.website, a.website)
+      const phoneNext = set('phone', ex.phone, phone), area = set('area', ex.area, a.area), websiteNext = set('website', ex.website, website)
       if (!ex.email && email) filled.unshift('email')
       if (!filled.length) return `Already a contact (${ex.id}); not saved again.${note}`
-      await c.d.sql(`update contacts set email = $3, email_source = case when email is null and $3::text is not null then 'website' else email_source end, phone = $4, area = $5, website = $6 where workspace_id = $1 and id = $2`,
-        [c.ws, ex.id, nextEmail, phone, area, website])
+      await c.d.sql(
+        `update contacts set email = $3, email_source = case when email is null and $3::text is not null then $13 else email_source end,
+                phone = $4, area = $5, website = $6,
+                normalised_name = coalesce(normalised_name, $7), normalised_domain = coalesce(normalised_domain, $8),
+                normalised_phone = coalesce(normalised_phone, $9),
+                email_status = case when email is null and $3::text is not null then $10 else email_status end,
+                phone_status = case when phone is null and $4::text is not null then $11 else phone_status end,
+                website_status = case when website is null and $6::text is not null then $12 else website_status end
+          where workspace_id = $1 and id = $2`,
+        [c.ws, ex.id, nextEmail, phoneNext, area, websiteNext, normalName, normalDomain, normalPhone, emailStatus, phoneStatus, websiteStatus, emailSource])
+      await recordEvidence(c, ex.id, [
+        { field: 'business', value: a.business }, { field: 'email', value: ex.email ? null : email },
+        { field: 'phone', value: ex.phone ? null : phone }, { field: 'website', value: ex.website ? null : website },
+        { field: 'address', value: a.area },
+      ])
       return `Already a contact (${ex.id}); added its ${filled.join(', ')}.${note}`
     }
     const rows = await c.d.sql<{ id: number }>(
-      `insert into contacts (workspace_id, business, email, email_source, phone, area, website, place_id, source)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing returning id`,
-      [c.ws, String(a.business).slice(0, 200), email, email ? 'website' : null, a.phone ?? null, a.area ?? null, a.website ?? null, a.place_id ?? null, `agent:${c.kind}`])
-    return rows.length ? `Saved as contact ${rows[0].id}.${note}` : 'Not saved: it clashes with an existing contact.'
+      `insert into contacts (workspace_id, business, email, email_source, phone, area, website, place_id, source,
+                             normalised_name, normalised_domain, normalised_phone, email_status, phone_status, website_status, discovery_job_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       on conflict do nothing returning id`,
+      [c.ws, String(a.business).slice(0, 200), email, emailSource, phone, a.area ?? null, website, a.place_id ?? null, `agent:${c.kind}`,
+        normalName, normalDomain, normalPhone, emailStatus, phoneStatus, websiteStatus, jobId])
+    if (!rows.length) return 'Not saved: it clashes with an existing contact.'
+    const id = Number(rows[0].id)
+    await recordEvidence(c, id, [
+      { field: 'business', value: a.business }, { field: 'email', value: email }, { field: 'phone', value: phone },
+      { field: 'website', value: website }, { field: 'address', value: a.area },
+    ])
+    return `Saved as contact ${id}.${note}`
+  },
+}
+
+// Deterministic verification of a saved contact. It can establish syntax and,
+// with DNS, that the email domain accepts mail. It cannot establish that a
+// mailbox exists, so it never sets `verified`.
+const verifyContact: Tool = {
+  spec: fn('verify_contact', 'Check a saved contact deterministically: email syntax, email domain (MX), phone format and website reachability. It never claims a mailbox is verified.', {
+    contact_id: { type: 'number', description: 'The contact to check' },
+  }, ['contact_id']),
+  icon: 'check', step: (a) => `Verifying contact #${a.contact_id}`,
+  async run(c, a) {
+    const [ct] = await c.d.sql<{ id: number; email: string | null; phone: string | null; website: string | null; email_status: string | null; phone_status: string | null; website_status: string | null }>(
+      `select id, email, phone, website, email_status, phone_status, website_status from contacts where workspace_id = $1 and id = $2`, [c.ws, Number(a.contact_id)])
+    if (!ct) return 'No such contact.'
+    const email = await emailVerification(c.d, ct.email)
+    const phoneStatus = ct.phone ? (phoneSyntax(ct.phone) ? 'syntax_valid' : 'unknown') : 'unknown'
+    const web = await websiteReachable(c.d, ct.website)
+    const websiteStatus = web === true ? 'reachable' : ct.website ? 'found' : 'unknown'
+    const verifiedAt = email.status === 'verified' ? c.d.now() : null
+    await c.d.sql(
+      `update contacts set email_status = $3, phone_status = $4, website_status = $5,
+              email_verified_at = coalesce($6, email_verified_at), last_verified_at = $7
+        where workspace_id = $1 and id = $2`,
+      [c.ws, ct.id, email.status, phoneStatus, websiteStatus, verifiedAt, c.d.now()])
+    if (email.status === 'domain_verified' && ct.email) {
+      await c.d.sql(
+        `insert into contact_evidence (workspace_id, contact_id, field, value, source, method, confidence, verified, verified_at)
+         values ($1, $2, 'email', $3, 'dns', 'mx_lookup', 0.8, false, $4)`,
+        [c.ws, ct.id, ct.email, c.d.now()])
+    }
+    return `Contact #${ct.id}: email ${email.status}; phone ${phoneStatus}; website ${websiteStatus}.${email.status === 'domain_verified' ? ' The domain accepts mail; the mailbox itself is not confirmed.' : ''}`
   },
 }
 
@@ -208,8 +318,14 @@ const draftEmail: Tool = {
     const [dup] = await c.d.sql(`select 1 from approvals where workspace_id = $1 and type = 'email' and status = 'pending' and (payload->>'contact_id')::bigint = $2`, [c.ws, ct.id])
     if (dup) return `There is already an email to ${ct.business} waiting for approval.`
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
-    await c.d.sql(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'email', $4, $5, $6, $7)`,
-      [c.ws, c.runId, c.kind, `Email to ${ct.business}`, `${ct.email} · ${String(a.subject).slice(0, 120)}`, JSON.stringify({ contact_id: ct.id, to: ct.email, subject: String(a.subject).slice(0, 200), body: String(a.body).slice(0, 5000) }), c.d.now()])
+    const key = `run:${c.runId}:email:${ct.id}`
+    const rows = await c.d.sql<{ id: number }>(
+      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
+       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
+       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
+       returning id`,
+      [c.ws, c.runId, c.kind, `Email to ${ct.business}`, `${ct.email} · ${String(a.subject).slice(0, 120)}`, JSON.stringify({ contact_id: ct.id, to: ct.email, subject: String(a.subject).slice(0, 200), body: String(a.body).slice(0, 5000) }), c.d.now(), key])
+    if (!rows.length) return `An email to ${ct.business} was already drafted for this run.`
     c.approvalsMade++
     return `Drafted. The email to ${ct.business} is waiting for approval.`
   },
@@ -229,8 +345,14 @@ const draftTeamEmail: Tool = {
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const subject = String(a.subject ?? '').trim().slice(0, 200), body = String(a.body ?? '').trim().slice(0, 5000)
     if (!subject || !body) return 'Write both a subject and a body.'
-    await c.d.sql(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'email', $4, $5, $6, $7)`,
-      [c.ws, c.runId, c.kind, `Email to the team: ${subject.slice(0, 80)}`, `${to} · ${subject.slice(0, 120)}`, JSON.stringify({ internal: true, contact_id: null, to, subject, body }), c.d.now()])
+    const key = `run:${c.runId}:team:${subject.toLowerCase().slice(0, 80)}`
+    const rows = await c.d.sql<{ id: number }>(
+      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
+       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
+       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
+       returning id`,
+      [c.ws, c.runId, c.kind, `Email to the team: ${subject.slice(0, 80)}`, `${to} · ${subject.slice(0, 120)}`, JSON.stringify({ internal: true, contact_id: null, to, subject, body }), c.d.now(), key])
+    if (!rows.length) return 'That email to the team was already drafted for this run.'
     c.approvalsMade++
     return `Drafted. The email to the team (${to}) is waiting for approval.`
   },
@@ -244,8 +366,14 @@ const draftPost: Tool = {
   async run(c, a) {
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const text = String(a.text).slice(0, 3000)
-    await c.d.sql(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'post', $4, $5, $6, $7)`,
-      [c.ws, c.runId, c.kind, `${a.channel} post`, text.slice(0, 120), JSON.stringify({ channel: a.channel, text }), c.d.now()])
+    const key = `run:${c.runId}:post:${String(a.channel)}`
+    const rows = await c.d.sql<{ id: number }>(
+      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
+       values ($1, $2, $3, 'post', $4, $5, $6, $7, $8)
+       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
+       returning id`,
+      [c.ws, c.runId, c.kind, `${a.channel} post`, text.slice(0, 120), JSON.stringify({ channel: a.channel, text }), c.d.now(), key])
+    if (!rows.length) return `A ${a.channel} post was already drafted for this run.`
     c.approvalsMade++
     return `Drafted. The ${a.channel} post is waiting for approval.`
   },
@@ -490,9 +618,15 @@ const draftMeetingEmail: Tool = {
     if (dnc) return `${m.business} asked not to be contacted. Do not write to them.`
     if ((await madeToday(c)) >= c.dailyLimit) return `Today's limit of ${c.dailyLimit} drafts is reached. Stop drafting.`
     const subject = String(a.subject ?? '').slice(0, 200), body = String(a.body ?? '').slice(0, 5000)
-    const [ap] = await c.d.sql<{ id: number }>(`insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at) values ($1, $2, $3, 'email', $4, $5, $6, $7) returning id`,
-      [c.ws, c.runId, c.kind, `${follow ? 'Follow-up' : 'Reminder'} to ${m.business}`, `${m.email} · ${subject.slice(0, 120)}`, JSON.stringify({ contact_id: m.contact_id, to: m.email, subject, body, meeting_id: m.id }), c.d.now()])
-    await c.d.sql(`update meetings set ${follow ? 'followup_approval_id' : 'reminder_approval_id'} = $2 where id = $1`, [m.id, ap.id])
+    const key = `run:${c.runId}:meeting:${m.id}:${follow ? 'follow_up' : 'reminder'}`
+    const rows = await c.d.sql<{ id: number }>(
+      `insert into approvals (workspace_id, run_id, kind, type, title, detail, payload, created_at, idempotency_key)
+       values ($1, $2, $3, 'email', $4, $5, $6, $7, $8)
+       on conflict (workspace_id, idempotency_key) where idempotency_key is not null do nothing
+       returning id`,
+      [c.ws, c.runId, c.kind, `${follow ? 'Follow-up' : 'Reminder'} to ${m.business}`, `${m.email} · ${subject.slice(0, 120)}`, JSON.stringify({ contact_id: m.contact_id, to: m.email, subject, body, meeting_id: m.id }), c.d.now(), key])
+    if (!rows.length) return `A ${follow ? 'follow-up' : 'reminder'} for this meeting was already drafted for this run.`
+    await c.d.sql(`update meetings set ${follow ? 'followup_approval_id' : 'reminder_approval_id'} = $2 where id = $1`, [m.id, rows[0].id])
     c.approvalsMade++
     return `Drafted. The ${follow ? 'follow-up' : 'reminder'} to ${m.business} is waiting for approval.`
   },
@@ -522,7 +656,8 @@ const updatePlan: Tool = {
     if (!st) return 'There is no such step in your plan.'
     st.status = ['doing', 'done', 'skipped'].includes(a.status) ? a.status : st.status
     if (a.note) st.note = String(a.note).slice(0, 200)
-    await c.d.sql(`update runs set plan = $2 where id = $1`, [c.runId, JSON.stringify(c.plan)])
+    await c.d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4 and status = 'running'`,
+      [c.runId, JSON.stringify(c.plan), c.ws, c.attempt])
     return 'Updated.'
   },
 }
@@ -592,14 +727,86 @@ const note: Tool = {
   async run() { return 'Noted.' },
 }
 
+// Deterministic discovery: a job persists every raw result before the next
+// query, so an interrupted search resumes without losing work. The tool returns
+// a plain report; the model does not choose what was found.
+const startDiscovery: Tool = {
+  spec: fn('start_discovery', 'Start a deterministic, resumable search for real health businesses in an area. Every result is saved with its source and deduplicated. It never sends anything.', {
+    objective: str('What to find, in plain words'),
+    area: str('District and city, e.g. "Lekki, Lagos"'),
+    categories: str('Comma-separated: clinic, hospital, pharmacy, dentist, laboratory (default clinic, hospital, pharmacy)'),
+    max_total: { type: 'number', description: 'At most this many businesses (default 60)' },
+    grid: { type: 'boolean', description: 'Split a dense area into four tiles' },
+  }, ['area']),
+  icon: 'search', step: (a) => `Starting discovery in ${String(a.area ?? '').slice(0, 80)}`,
+  async run(c, a) {
+    const area = String(a.area ?? '').trim()
+    if (!area) return 'Say which area to search, like "Lekki, Lagos".'
+    const job = await discovery.createJob(c.d, c.ws, {
+      kind: c.kind, objective: String(a.objective ?? `Find health businesses in ${area}`), area,
+      categories: a.categories, max_total: a.max_total, grid: !!a.grid, run_id: c.runId,
+    })
+    const r = await discovery.advanceJob(c.d, c.ws, job.id, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+    await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: job.id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
+    const { ranked } = await discovery.rankJob(c.d, c.ws, job.id)
+    const top = ranked.slice(0, 8).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''}${x.email ? `, ${x.email}` : x.phone ? `, ${x.phone}` : ', no contact route yet'}`)
+    return `${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${top.length ? `\nTop so far:\n${top.join('\n')}` : ''}\nOpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+  },
+}
+
+const checkDiscovery: Tool = {
+  spec: fn('check_discovery', 'Advance and report a discovery job. It runs the next few queries, saves what it finds and returns a plain summary. Resumable.', {
+    job_id: { type: 'number', description: 'The job to advance (default: this run\'s latest job)' },
+  }, []),
+  icon: 'search', step: (a) => (a.job_id ? `Advancing discovery job #${a.job_id}` : 'Advancing discovery'),
+  async run(c, a) {
+    let id = Number(a.job_id) || 0
+    if (!id) {
+      const [row] = await c.d.sql<{ id: number }>(`select id from discovery_jobs where workspace_id = $1 and run_id = $2 order by id desc limit 1`, [c.ws, c.runId])
+      if (!row) return 'There is no discovery job for this run. Start one with start_discovery.'
+      id = Number(row.id)
+    }
+    const r = await discovery.advanceJob(c.d, c.ws, id, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+    await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
+    const { ranked, excluded } = await discovery.rankJob(c.d, c.ws, id)
+    const top = ranked.slice(0, 10).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''} — ${x.reasons.slice(0, 2).join('; ')}`)
+    return `${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${excluded.length ? ` ${excluded.length} out of scope (public or non-health).` : ''}${top.length ? `\nRanked:\n${top.join('\n')}` : ''}\nOpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+  },
+}
+
+// The selected workflow's declared context. It cannot read a file the manifest
+// does not declare, so it is not a general file reader.
+const readWorkflow: Tool = {
+  parallel: true,
+  spec: fn('read_workflow', 'Read one of your workflows: call with no arguments to list them, with a workflow id to see its contract, or with a path to read one of its declared reference files.', {
+    workflow: str('The workflow id, e.g. 10_merchant_discovery'),
+    path: str('A declared file path, e.g. workflows/10_merchant_discovery/references/ranking.md'),
+  }, []),
+  icon: 'file', step: (a) => (a.workflow ? `Reading the workflow: ${String(a.workflow).slice(0, 60)}` : 'Listing the workflows'),
+  async run(c, a) {
+    if (!a.workflow) {
+      return `Workflows:\n${listWorkflows().map((w) => `- ${w.id}: ${w.name} (${w.status})`).join('\n')}`
+    }
+    const id = String(a.workflow).trim()
+    if (!manifest(id)) return `No workflow called "${id}". Workflows: ${listWorkflows().map((w) => w.id).join(', ')}.`
+    if (a.path) {
+      const text = readFile(id, String(a.path))
+      return text ?? `That file is not declared by ${id}. Declared files: ${(manifest(id)?.required_files ?? []).concat(manifest(id)?.optional_references ?? []).map((f: { path: string }) => f.path).join(', ')}.`
+    }
+    const summary = describeWorkflow(id)
+    const contract = readFile(id, (manifest(id)?.required_files ?? []).find((f: { role: string }) => f.role === 'contract')?.path ?? '')
+    return `${summary}${contract ? `\n\n${contract}` : ''}`
+  },
+}
+
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, saveContact, listContacts, readMessages, draftEmail, readSkill, updatePlan, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, updatePlan, remember, note],
-  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, updatePlan, remember, note],
-  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, updatePlan, remember, note],
-  capsule: [draftPost, searchWeb, readWebsite, readSkill, updatePlan, remember, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, note],
+  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, readWorkflow, updatePlan, remember, note],
+  capsule: [draftPost, searchWeb, readWebsite, readSkill, readWorkflow, updatePlan, remember, note],
 }
 
 // Said to an agent whose data is not connected, so it says so rather than guess.

@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agents.usezome.com/schemas/execution-step.schema.json",
+  "title": "Zome execution step",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "execution",
+    "input",
+    "output",
+    "validation",
+    "failure",
+    "retry",
+    "side_effect",
+    "approval",
+    "budget",
+    "observability"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9]{2}_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "execution": { "enum": ["DETERMINISTIC", "LLM", "HYBRID", "HUMAN_APPROVAL"] },
+    "input": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "output": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "validation": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["persist", "retry", "report"],
+      "properties": {
+        "persist": { "type": "string", "minLength": 1 },
+        "retry": { "type": "string", "minLength": 1 },
+        "report": { "type": "string", "minLength": 1 }
+      }
+    },
+    "retry": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "side_effect": {
+      "enum": ["none", "read", "database_write", "external_read", "external_send", "financial"]
+    },
+    "approval": { "enum": ["none", "required", "conditional"] },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool_calls", "wall_clock_seconds", "tokens"],
+      "properties": {
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "wall_clock_seconds": { "type": "integer", "minimum": 0 },
+        "tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "observability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["events", "tool_calls"],
+      "properties": {
+        "events": { "type": "array", "items": { "type": "string" } },
+        "tool_calls": { "type": "boolean" }
+      }
+    },
+    "stage": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "side_effect": { "enum": ["external_send", "financial"] } },
+        "required": ["side_effect"]
+      },
+      "then": {
+        "properties": { "approval": { "enum": ["required", "conditional"] } }
+      }
+    }
+  ]
+}

@@ -5,6 +5,10 @@ import { editedExamples } from './learn'
 import { fmtLagos } from './meetings'
 import { activeGoals, goalLine, usedThisMonth } from './goals'
 import { decide } from './approvals'
+import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
+import { resolveBudget, type RunBudget } from './budget'
+import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
+import { pickModel, routingEnabled } from './model-profiles'
 
 // A run is one ask in a conversation. It advances one turn at a time: each
 // turn is one model reply plus the tools it called, saved before the next
@@ -94,7 +98,7 @@ async function history(d: Deps, threadId: number, before: number): Promise<Msg[]
   return out
 }
 
-export async function startRun(d: Deps, ws: string, kind: string, ask: string, trigger: 'ask' | 'schedule', thread?: number | null): Promise<number> {
+export async function startRun(d: Deps, ws: string, kind: string, ask: string, trigger: 'ask' | 'schedule', thread?: number | null, opts: { budget?: unknown; workflow?: string | null } = {}): Promise<number> {
   const [a] = await d.sql<AgentRow>(AGENT, [ws, kind])
   if (!a) throw new Error('No such agent')
   let threadId: number | null = null
@@ -103,11 +107,15 @@ export async function startRun(d: Deps, ws: string, kind: string, ask: string, t
     if (!t) throw new Error('No such conversation')
     threadId = Number(t.thread_id)
   }
+  const budget = opts.budget && typeof opts.budget === 'object' ? JSON.stringify(opts.budget) : '{}'
+  const workflow = opts.workflow ? String(opts.workflow).slice(0, 120) : null
   const [r] = await d.sql<{ id: number }>(
-    `insert into runs (workspace_id, kind, trigger, ask, model, started_at, touched_at, thread_id) values ($1, $2, $3, $4, $5, $6, $6, $7) returning id`,
-    [ws, kind, trigger, ask, a.model, d.now(), threadId])
+    `insert into runs (workspace_id, kind, trigger, ask, model, started_at, touched_at, thread_id, budget, workflow)
+     values ($1, $2, $3, $4, $5, $6, $6, $7, $8::jsonb, $9) returning id`,
+    [ws, kind, trigger, ask, a.model, d.now(), threadId, budget, workflow])
   const id = Number(r.id)
   if (!threadId) await d.sql(`update runs set thread_id = id where id = $1`, [id])
+  await recordEvent(d, ws, id, 'status', { from: null, to: 'running', trigger, workflow }, { attempt: 0 })
   return id
 }
 
@@ -150,13 +158,24 @@ Check: every fact, name, email and number is supported by the tool results (no i
 Reply as JSON: {"verdict": "pass" or "fixed", "notes": ["what you found or fixed, one line each"], "answer": "the answer, rewritten only if it needed fixing, else empty", "drafts": [{"id": 0, "subject": "", "body": "", "text": ""}]}
 Only include drafts you changed, with their id; keep each fix minimal and never add facts that are not in the tool results.`
 
-type RunState = { id: number; kind: string; ask: string; status: string; thread_id: number; messages: Msg[] | null; turns: number; approvals_made: number; tokens_in: number; tokens_out: number; plan: Plan | null }
+type RunState = {
+  id: number; kind: string; ask: string; status: string; thread_id: number; messages: Msg[] | null
+  turns: number; approvals_made: number; tokens_in: number; tokens_out: number; plan: Plan | null
+  attempt: number; budget: unknown; started_at: Date; tool_calls_used: number; workflow: string | null
+}
 
 // The person pressed Stop. Whatever turn is in flight finishes, but cannot
-// reopen or finish the run: every write that ends a run checks it is running.
+// reopen or finish the run: every write that ends a run checks it is running
+// and carries the current attempt.
 export async function stopRun(d: Deps, ws: string, runId: number): Promise<boolean> {
-  const r = await d.sql(`update runs set status = 'stopped', error = 'You stopped this run.', finished_at = $3, lock_until = null where workspace_id = $1 and id = $2 and status = 'running' returning id`, [ws, runId, d.now()])
-  if (r.length) await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'Stopped by you', 'done')`, [runId])
+  const r = await d.sql<{ attempt: number }>(
+    `update runs set status = 'stopped', error = 'You stopped this run.', finished_at = $3, lock_until = null,
+            heartbeat_at = null, attempt = attempt + 1
+      where workspace_id = $1 and id = $2 and status = 'running' returning attempt`, [ws, runId, d.now()])
+  if (r.length) {
+    await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', 'Stopped by you', 'done')`, [runId])
+    await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'stopped', actor: 'human' }, { attempt: Number(r[0].attempt) })
+  }
   return r.length > 0
 }
 
@@ -165,13 +184,15 @@ export async function stopRun(d: Deps, ws: string, runId: number): Promise<boole
 // stopped instead of starting over. Only the latest run of a conversation,
 // and only while that memory is there. A few more turns are allowed.
 export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boolean> {
-  const r = await d.sql(
-    `update runs r set status = 'running', error = null, finished_at = null, lock_until = null, touched_at = $3, turns = least(turns, ${MAX_TURNS - 6})
+  const r = await d.sql<{ attempt: number }>(
+    `update runs r set status = 'running', error = null, finished_at = null, lock_until = null, heartbeat_at = null,
+            touched_at = $3, turns = least(turns, ${MAX_TURNS - 6}), attempt = attempt + 1
       where workspace_id = $1 and id = $2 and status in ('failed', 'stopped') and messages is not null
         and not exists (select 1 from runs n where n.thread_id = r.thread_id and n.id > r.id)
-      returning id`, [ws, runId, d.now()])
+      returning attempt`, [ws, runId, d.now()])
   if (!r.length) return false
   await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'redo', 'Picking up where it stopped', 'done')`, [runId])
+  await recordEvent(d, ws, runId, 'status', { from: 'stopped_or_failed', to: 'running', actor: 'human' }, { attempt: Number(r[0].attempt) })
   return true
 }
 
@@ -182,27 +203,67 @@ export const FOLLOW_ON = /^(continue|carry on|go on|go ahead|proceed|keep going|
 export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void): Promise<string> {
   const now = d.now()
   const [run] = await d.sql<RunState>(
-    `update runs set lock_until = $3, touched_at = $4 where workspace_id = $1 and id = $2 and status = 'running' and (lock_until is null or lock_until < $4)
-     returning id, kind, ask, status, thread_id, messages, turns, approvals_made, tokens_in, tokens_out, plan`,
+    `update runs r
+        set lock_until = $3, heartbeat_at = $4, touched_at = $4, attempt = attempt + 1
+      where workspace_id = $1 and id = $2 and status = 'running' and (lock_until is null or lock_until < $4)
+      returning id, kind, ask, status, thread_id, messages, turns, approvals_made, tokens_in, tokens_out, plan,
+                attempt, budget, started_at, workflow,
+                (select count(*) from tool_calls tc where tc.run_id = r.id) as tool_calls_used`,
     [ws, runId, new Date(now.getTime() + LOCK_SEC * 1000), now])
-  if (!run) {
-    const [r] = await d.sql<{ status: string }>(`select status from runs where workspace_id = $1 and id = $2`, [ws, runId])
-    return r?.status ?? 'missing'
+  if (!run) return currentStatus(d, ws, runId)
+
+  // Every write that belongs to this turn carries the attempt. A Worker that
+  // lost its claim can still finish its HTTP request, but it cannot append a
+  // step, overwrite the plan or finalise the run for a newer attempt.
+  const step = async (icon: string, text: string, state = 'done') => {
+    const rows = await d.sql<{ id: number }>(
+      `insert into steps (run_id, icon, text, state, attempt)
+       select $1, $2, $3, $4, $5
+        where exists (select 1 from runs where id = $1 and attempt = $5)
+       returning id`, [runId, icon, text, state, run.attempt])
+    if (rows.length) await recordEvent(d, ws, runId, 'activity', { icon, text, state }, { turn: run.turns, attempt: run.attempt })
+    return rows
   }
-  const step = (icon: string, text: string, state = 'done') => d.sql(`insert into steps (run_id, icon, text, state) values ($1, $2, $3, $4)`, [runId, icon, text, state])
   let tin = Number(run.tokens_in), tout = Number(run.tokens_out)
+  const budget: RunBudget = resolveBudget(run.budget)
+  const stopForBudget = async (kind: string, message: string) => {
+    await recordEvent(d, ws, runId, 'budget', { kind, limit: budget, turns: run.turns, tokens_in: tin, tokens_out: tout }, { turn: run.turns, attempt: run.attempt })
+    await step('info', message)
+    await finish(d, ws, runId, run.attempt, 'done', `**Paused:** ${message}`, tin, tout)
+    return 'done'
+  }
   try {
     const [a] = await d.sql<AgentRow>(AGENT, [ws, run.kind])
     const tools = TOOLS[a.kind] ?? []
     // the monthly budget, checked before every turn
     if (a.monthly_budget > 0 && (await usedThisMonth(d, ws, a.kind)) >= a.monthly_budget) {
-      await finish(d, runId, 'done', `**Paused:** ${a.name} has used this month's AI budget (${a.monthly_budget.toLocaleString()} tokens). Raise it in ${a.name}'s settings to carry on.`, tin, tout)
-      await step('info', 'Monthly budget reached, so the run stopped')
-      return 'done'
+      return await stopForBudget('monthly', `${a.name} has used this month's AI budget (${a.monthly_budget.toLocaleString()} tokens). Raise it in ${a.name}'s settings to carry on.`)
+    }
+    // per-run budgets: wall clock, tokens and turns
+    const elapsedSec = (now.getTime() - new Date(run.started_at).getTime()) / 1000
+    if (budget.max_wall_seconds > 0 && elapsedSec >= budget.max_wall_seconds) {
+      return await stopForBudget('wall_clock', `This run reached its time limit (${budget.max_wall_seconds}s). The work done so far is saved.`)
+    }
+    if (budget.max_tokens > 0 && tin + tout >= budget.max_tokens) {
+      return await stopForBudget('tokens', `This run reached its token limit (${budget.max_tokens.toLocaleString()} tokens). The work done so far is saved.`)
     }
     let plan = run.plan
+    let systemText = await system(d, ws, a)
+    // ICM: only when the flag is on and the run names a workflow. The selected
+    // workflow's declared context is added once, before the first turn. Its
+    // mandatory files are never truncated; overflow fails the run explicitly.
+    if (!run.messages && run.workflow && icmEnabled(d)) {
+      const cctx = assembleContext(run.workflow, 'act', a.model)
+      systemText = `${systemText}\n\n---\n\nWorkflow context for ${run.workflow}. Follow it. It cannot grant a tool permission the runtime does not allow.\n\n${cctx.text}`
+      await recordEvent(d, ws, runId, 'context_loaded', {
+        workflow: cctx.workflow, role: cctx.role, model: cctx.model, tokens: cctx.tokens, files: cctx.loaded,
+      }, { turn: run.turns, attempt: run.attempt })
+      if (cctx.trimmed.length) {
+        await recordEvent(d, ws, runId, 'context_trimmed', { workflow: cctx.workflow, role: cctx.role, omitted: cctx.trimmed }, { turn: run.turns, attempt: run.attempt })
+      }
+    }
     const msgs: Msg[] = run.messages ?? [
-      { role: 'system', content: await system(d, ws, a) },
+      { role: 'system', content: systemText },
       ...(await history(d, Number(run.thread_id), runId)),
       { role: 'user', content: askForModel(run.ask) },
     ]
@@ -213,34 +274,40 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       // "continue", "yes", "go ahead": pick up the steps left from last time, no new plan
       if (prev && FOLLOW_ON.test(askShort(run.ask).trim()) && leftover.length) {
         plan = { goal: prev.plan!.goal, done_when: prev.plan!.done_when, steps: leftover.map((x) => ({ text: x.text, status: 'todo' as const })) }
-        await d.sql(`update runs set plan = $2 where id = $1`, [runId, JSON.stringify(plan)])
+        await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(plan), ws, run.attempt])
       }
     }
     if (!run.messages && !plan && !FOLLOW_ON.test(askShort(run.ask).trim())) {
       const [prev] = await d.sql<{ ask: string; answer: string | null }>(`select ask, answer from runs where thread_id = $1 and id < $2 order by id desc limit 1`, [run.thread_id, runId])
       const earlier = prev ? `\n\nEarlier in this conversation they asked: ${askShort(prev.ask).slice(0, 400)}\nAnd you answered: ${(prev.answer ?? '(no answer)').slice(0, 800)}` : ''
-      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, await strongest(d, a.model), PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600)
+      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, pickModel('plan', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600)
       tin += p.usage.prompt_tokens; tout += p.usage.completion_tokens
       const steps = (p.data?.steps ?? []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 8)
       if (steps.length) {
         plan = { goal: String(p.data?.goal ?? askShort(run.ask)).slice(0, 300), done_when: String(p.data?.done_when ?? '').slice(0, 300), steps: steps.map((text) => ({ text, status: 'todo' as const })) }
-        await d.sql(`update runs set plan = $2, tokens_in = $3, tokens_out = $4 where id = $1`, [runId, JSON.stringify(plan), tin, tout])
+        await d.sql(`update runs set plan = $2, tokens_in = $3, tokens_out = $4 where workspace_id = $5 and id = $1 and attempt = $6`,
+          [runId, JSON.stringify(plan), tin, tout, ws, run.attempt])
+        await recordEvent(d, ws, runId, 'plan', { goal: plan.goal, done_when: plan.done_when, steps: plan.steps.map((x) => x.text) }, { turn: run.turns, attempt: run.attempt })
       }
     }
     if (!run.messages && plan) {
       msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
     }
+    let toolCallsUsed = Number(run.tool_calls_used) || 0
     const ctx: Ctx = {
       d, ws, kind: a.kind, runId, dailyLimit: a.daily_limit, approvalsMade: Number(run.approvals_made),
       seen: msgs.filter((m) => m.role === 'tool').map((m) => m.content).join('\n'), plan,
+      attempt: run.attempt, turn: run.turns, toolCallsUsed: () => toolCallsUsed,
     }
     // out of turns: report progress honestly instead of failing
-    if (run.turns >= MAX_TURNS) {
+    if (run.turns >= budget.max_turns) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
+      await heartbeat(d, ws, runId, run.attempt)
       const sum = await chat(d, a.model, compact(msgs, true), [], onText)
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
-      return await wrapUp(d, ws, runId, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
+      return await wrapUp(d, ws, runId, run.attempt, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
+    await heartbeat(d, ws, runId, run.attempt)
     // too big for every model: try once more, cut much shorter
     const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
       .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e })
@@ -248,7 +315,7 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
       await d.sql(`update agents set model = $3 where workspace_id = $1 and kind = $2`, [ws, a.kind, rep.model])
-      await d.sql(`update runs set model = $2 where id = $1`, [runId, rep.model])
+      await d.sql(`update runs set model = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, rep.model, ws, run.attempt])
       await step('info', `${rep.switchedFrom} is no longer available on Groq, so ${a.name} now uses ${rep.model}`)
     }
     // another model answered this turn: say so once, in plain words
@@ -265,10 +332,13 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     if (!calls.length && !(rep.message.content ?? '').trim() && !msgs.some((m) => m.role === 'user' && m.content === NUDGE)) {
       msgs.pop()
       msgs.push({ role: 'user', content: NUDGE })
-      await d.sql(`update runs set messages = $2, turns = turns + 1, tokens_in = $3, tokens_out = $4, lock_until = null, touched_at = $5 where id = $1 and status = 'running'`, [runId, JSON.stringify(msgs), tin, tout, d.now()])
-      return 'running'
+      const saved = await d.sql(
+        `update runs set messages = $2, turns = turns + 1, tokens_in = $3, tokens_out = $4, lock_until = null, heartbeat_at = $5, touched_at = $5
+          where workspace_id = $6 and id = $1 and status = 'running' and attempt = $7 returning id`,
+        [runId, JSON.stringify(msgs), tin, tout, d.now(), ws, run.attempt])
+      return saved.length ? 'running' : currentStatus(d, ws, runId)
     }
-    if (!calls.length) return await wrapUp(d, ws, runId, a, ctx, msgs, (rep.message.content ?? '').trim() || 'I finished without writing an answer. Open the steps above to see what I did.', tin, tout, step)
+    if (!calls.length) return await wrapUp(d, ws, runId, run.attempt, a, ctx, msgs, (rep.message.content ?? '').trim() || 'I finished without writing an answer. Open the steps above to see what I did.', tin, tout, step)
 
     // Lookups asked for together run at the same time; anything that changes
     // something (saving, drafting) runs on its own, in order. Results go back
@@ -281,9 +351,29 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
     const outs: string[] = new Array(prepared.length)
     const runOne = async (i: number) => {
       const { call, args, tool } = prepared[i]
-      let out: string
-      if (!tool) out = `There is no tool called ${call.function.name}.`
-      else { try { out = await tool.run(ctx, args) } catch (e) { out = `The tool failed: ${(e as Error).message}` } }
+      let out: string, ok = true, errorCode: string | null = null
+      const started = Date.now()
+      if (!tool) {
+        out = `There is no tool called ${call.function.name}.`
+        ok = false; errorCode = 'unknown_tool'
+      } else if (budget.max_tool_calls > 0 && toolCallsUsed >= budget.max_tool_calls) {
+        out = `This run has reached its tool-call budget (${budget.max_tool_calls}). Do not call more tools; summarise what you have and what is left.`
+        ok = false; errorCode = 'budget_exceeded'
+        await recordEvent(d, ws, runId, 'budget', { kind: 'tool_calls', limit: budget.max_tool_calls, used: toolCallsUsed }, { turn: run.turns, attempt: run.attempt })
+      } else {
+        toolCallsUsed++
+        const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, args)
+        await recordEvent(d, ws, runId, 'tool_start', { tool: call.function.name, args }, { turn: run.turns, attempt: run.attempt })
+        try {
+          out = await tool.run(ctx, args)
+        } catch (e) {
+          out = `The tool failed: ${(e as Error).message}`
+          ok = false; errorCode = 'tool_error'
+        }
+        const durationMs = Date.now() - started
+        if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs })
+        await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: durationMs }, { turn: run.turns, attempt: run.attempt })
+      }
       out = out.slice(0, 8000)
       if (/^The tool failed|refused|did not load|No places found|Nothing found/i.test(out)) out += '\n(Try another way before giving up: a different area, page or source.)'
       outs[i] = out
@@ -305,34 +395,52 @@ export async function advance(d: Deps, ws: string, runId: number, onText?: (t: s
       }
     }
     prepared.forEach((p, i) => msgs.push({ role: 'tool', tool_call_id: p.call.id, content: outs[i] }))
-    await d.sql(`update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3, tokens_in = $4, tokens_out = $5, lock_until = null, touched_at = $6 where id = $1 and status = 'running'`,
-      [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null])
-    return 'running'
+    const saved = await d.sql(
+      `update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3,
+              tokens_in = $4, tokens_out = $5, lock_until = null, heartbeat_at = $6, touched_at = $6
+        where workspace_id = $8 and id = $1 and status = 'running' and attempt = $9 returning id`,
+      [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null, ws, run.attempt])
+    return saved.length ? 'running' : currentStatus(d, ws, runId)
   } catch (e) {
     if (e instanceof Busy || e instanceof Down) {
       // a pause: keep what was done, try again after the wait (browser or cron).
       // Down: every ready model is failing right now, so give them a minute.
       const wait = e instanceof Busy ? e.waitSec : 60
-      await d.sql(`update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, touched_at = $5 where id = $1`, [runId, new Date(d.now().getTime() + wait * 1000), tin, tout, d.now()])
+      const saved = await d.sql(
+        `update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, heartbeat_at = $5, touched_at = $5
+          where workspace_id = $6 and id = $1 and status = 'running' and attempt = $7 returning id`,
+        [runId, new Date(d.now().getTime() + wait * 1000), tin, tout, d.now(), ws, run.attempt])
+      if (!saved.length) return currentStatus(d, ws, runId)
       const [last] = await d.sql<{ text: string }>(`select text from steps where run_id = $1 order by id desc limit 1`, [runId])
       if (!last?.text.startsWith('Groq is busy') && !last?.text.startsWith('The models are')) await step('clock', e instanceof Busy ? `Groq is busy, carrying on in ${wait}s` : `The models are not answering properly, carrying on in ${wait}s`)
       return 'running'
     }
     await step('x', (e as Error).message, 'failed')
-    await d.sql(`update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5, lock_until = null where id = $1 and status = 'running'`,
-      [runId, (e as Error).message, tin, tout, d.now()])
-    return 'failed'
+    await recordEvent(d, ws, runId, 'error', { message: (e as Error).message }, { turn: run.turns, attempt: run.attempt })
+    const saved = await d.sql(
+      `update runs set status = 'failed', error = $2, tokens_in = $3, tokens_out = $4, finished_at = $5,
+              lock_until = null, heartbeat_at = null
+        where workspace_id = $6 and id = $1 and status = 'running' and attempt = $7 returning id`,
+      [runId, (e as Error).message, tin, tout, d.now(), ws, run.attempt])
+    if (saved.length) await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'failed', error: (e as Error).message }, { turn: run.turns, attempt: run.attempt })
+    return saved.length ? 'failed' : currentStatus(d, ws, runId)
   }
 }
 
-async function finish(d: Deps, runId: number, status: string, answer: string, tin: number, tout: number) {
-  await d.sql(`update runs set status = $2, answer = $3, tokens_in = $4, tokens_out = $5, finished_at = $6, messages = null, lock_until = null where id = $1 and status = 'running'`, [runId, status, answer, tin, tout, d.now()])
+async function finish(d: Deps, ws: string, runId: number, attempt: number, status: string, answer: string, tin: number, tout: number): Promise<boolean> {
+  const rows = await d.sql(
+    `update runs set status = $2, answer = $3, tokens_in = $4, tokens_out = $5, finished_at = $6,
+            messages = null, lock_until = null, heartbeat_at = null
+      where workspace_id = $7 and id = $1 and status = 'running' and attempt = $8 returning id`,
+    [runId, status, answer, tin, tout, d.now(), ws, attempt])
+  if (rows.length) await recordEvent(d, ws, runId, 'status', { from: 'running', to: status }, { attempt })
+  return rows.length > 0
 }
 
 // The end of a run: check the work (drafts and answer) with a second pair of
 // eyes, fix what is wrong before the person sees it, then close the run.
-async function wrapUp(d: Deps, ws: string, runId: number, a: AgentRow, ctx: Ctx, msgs: Msg[], answer: string, tin: number, tout: number, step: (icon: string, text: string, state?: string) => Promise<unknown>): Promise<string> {
-  const drafts = await d.sql<{ id: number; type: string; payload: any }>(`select id, type, payload from approvals where run_id = $1 and status = 'pending' order by id`, [runId])
+async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: AgentRow, ctx: Ctx, msgs: Msg[], answer: string, tin: number, tout: number, step: (icon: string, text: string, state?: string) => Promise<unknown>): Promise<string> {
+  const drafts = await d.sql<{ id: number; type: string; payload: any }>(`select id, type, payload from approvals where workspace_id = $1 and run_id = $2 and status = 'pending' order by id`, [ws, runId])
   const worth = drafts.length > 0 || (ctx.plan?.steps.length ?? 0) > 1
   if (worth && d.env.GROQ_API_KEY) {
     // the rules that matter for checking: the person's instructions, and the full skills when there are drafts
@@ -347,7 +455,7 @@ async function wrapUp(d: Deps, ws: string, runId: number, a: AgentRow, ctx: Ctx,
       drafts.length ? `Drafts waiting for approval:\n${JSON.stringify(drafts.map((x) => ({ id: Number(x.id), type: x.type, ...x.payload })))}` : 'No drafts.',
       `The agent's answer:\n${answer}`,
     ].filter(Boolean).join('\n\n')
-    const r = await think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, await strongest(d, a.model), REVIEW_SYS, brief, 1800)
+    const r = await think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, pickModel('review', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, REVIEW_SYS, brief, 1800)
     tin += r.usage.prompt_tokens; tout += r.usage.completion_tokens
     if (r.data) {
       let fixed = 0
@@ -357,26 +465,26 @@ async function wrapUp(d: Deps, ws: string, runId: number, a: AgentRow, ctx: Ctx,
         const p = { ...dr.payload }
         if (dr.type === 'email') { if (f.subject) p.subject = String(f.subject).slice(0, 200); if (f.body) p.body = String(f.body).slice(0, 5000) }
         else if (f.text) p.text = String(f.text).slice(0, 3000)
-        await d.sql(`update approvals set payload = $2, detail = $3 where id = $1 and status = 'pending'`, [dr.id, JSON.stringify(p), dr.type === 'email' ? `${p.to} · ${String(p.subject).slice(0, 120)}` : String(p.text).slice(0, 120)])
+        await d.sql(`update approvals set payload = $2, detail = $3 where workspace_id = $4 and id = $1 and status = 'pending'`, [dr.id, JSON.stringify(p), dr.type === 'email' ? `${p.to} · ${String(p.subject).slice(0, 120)}` : String(p.text).slice(0, 120), ws])
         fixed++
       }
       if (r.data.answer && r.data.answer.trim().length > 20) answer = r.data.answer.trim()
       const notes = (r.data.notes ?? []).map((n) => String(n).slice(0, 200)).slice(0, 6)
-      await d.sql(`update runs set review = $2 where id = $1`, [runId, JSON.stringify({ verdict: fixed ? 'fixed' : r.data.verdict === 'fixed' ? 'fixed' : 'pass', notes, fixed })])
+      await d.sql(`update runs set review = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify({ verdict: fixed ? 'fixed' : r.data.verdict === 'fixed' ? 'fixed' : 'pass', notes, fixed }), ws, attempt])
       await step('check', fixed ? `Checked the work and fixed ${fixed} ${fixed === 1 ? 'draft' : 'drafts'}` : 'Checked the work: no problems found')
     }
   }
   const waiting = ctx.approvalsMade > 0 || drafts.length > 0
   if (waiting) await step('clock', `Waiting for your approval (${drafts.length || ctx.approvalsMade} ${(drafts.length || ctx.approvalsMade) === 1 ? 'item' : 'items'})`, 'waiting')
-  if (ctx.plan) await d.sql(`update runs set plan = $2 where id = $1`, [runId, JSON.stringify(ctx.plan)])
-  await finish(d, runId, waiting ? 'waiting' : 'done', answer, tin, tout)
+  if (ctx.plan) await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(ctx.plan), ws, attempt])
+  const closed = await finish(d, ws, runId, attempt, waiting ? 'waiting' : 'done', answer, tin, tout)
+  if (!closed) return currentStatus(d, ws, runId)
   // approvals switched off: the drafts go out as soon as the agent finishes
   if (waiting && !a.approvals) {
-    const ids = await d.sql<{ id: number }>(`select id from approvals where run_id = $1 and status = 'pending'`, [runId])
+    const ids = await d.sql<{ id: number }>(`select id from approvals where workspace_id = $1 and run_id = $2 and status = 'pending'`, [ws, runId])
     for (const x of ids) await decide(d, ws, Number(x.id), null, true)
   }
-  const [row] = await d.sql<{ status: string }>(`select status from runs where id = $1`, [runId])
-  return row.status
+  return currentStatus(d, ws, runId)
 }
 
 // Advance until the run finishes (the cron and the tests use this).

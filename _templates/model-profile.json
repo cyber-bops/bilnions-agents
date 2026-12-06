@@ -1,0 +1,11 @@
+{
+  "$schema": "../_schemas/model-profile.schema.json",
+  "model": "provider/model-id",
+  "provider": "provider",
+  "context_window": 1,
+  "supports_tools": true,
+  "supports_json": true,
+  "status": "unmeasured",
+  "approved_roles": [],
+  "notes": "Record benchmark results before approving a role."
+}

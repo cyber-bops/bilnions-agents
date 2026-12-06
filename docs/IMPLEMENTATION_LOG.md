@@ -1,0 +1,242 @@
+# Implementation log
+
+A short, factual record of what has been built, what it changed, and how it was
+verified. It is not a changelog of every commit and it is not a runtime
+instruction source. PostgreSQL remains authoritative for runtime state.
+
+**Last updated:** 2026-12-06
+
+---
+
+## Milestone 1 — Phase B execution safeguards (complete)
+
+**Goal:** make runs durable, observable, budgeted, and safe to retry before
+building discovery and the ICM layer on top.
+
+**Implemented**
+
+- Additive migrations `0008_discovery.sql`, `0009_run_events.sql`,
+  `0010_idempotency_retention.sql`, `0011_phase_b_runtime.sql`.
+- Ordered `run_events` with a concurrency-safe per-run sequence
+  (`runs.event_seq`), and one `tool_calls` row per tool execution.
+- Attempt fencing on every run write (`runs.attempt`), heartbeat renewal, and
+  stale-attempt rejection.
+- Per-run budgets (`runs.budget`): turns, tool calls, tokens, wall clock.
+- Deterministic contact normalisation and verification
+  (`found`, `syntax_valid`, `domain_verified`, `verified`); no mailbox is
+  marked `verified` without a configured provider.
+- Idempotent approvals: one idempotency key per draft, delivery states
+  (`unknown|sent|delivered|bounced|failed|ambiguous`), safe recovery of stuck
+  `sending` rows.
+- Resend sends carry an `Idempotency-Key` and a timeout; a transport failure
+  after the request is recorded as `ambiguous`, not retried blindly.
+- Retention cleanup driven by per-row `expires_at`; `NULL` means deliberate
+  hold.
+- API: `budget` and `workflow` accepted on run creation, `GET
+  /api/runs/:id/events?after=`, run detail includes `workflow` and `attempt`.
+
+**Verification**
+
+- `cd api && npx tsc --noEmit` — pass.
+- `cd api && npm test` — 120 tests pass (108 existing, 3 migration, 9 Phase B
+  runtime).
+- Auto-send test updated to require `email_status = 'verified'` and a known
+  source, matching the code gate.
+
+**Measured effect**
+
+- Every tool call and status change now has a machine record.
+- A stale Worker cannot finalise a newer attempt.
+- A duplicate approval click does not send twice; an ambiguous send is visible.
+
+**Known limits**
+
+- No mailbox verification provider is configured, so email verification stops
+  at `syntax_valid` or `domain_verified`.
+- `delivery_state` is recorded from what the provider says; it is not an
+  exactly-once delivery proof.
+
+---
+
+## Milestone 2 — ICM workspace and validation (complete)
+
+**Goal:** make workflow context explicit, machine-readable, budgeted, and
+testable without replacing the runtime.
+
+**Implemented**
+
+- `_shared/company.md`, `voice.md`, `governance.md`, `context-policy.md`,
+  `model-profiles.md`.
+- `_shared/tools/` (`registry.md`, `integrations.md`) and `_shared/quality/`
+  (`checks.md`, `evals.md`).
+- `knowledge/healthcare.md`, `knowledge/lagos-areas.md`.
+- `_schemas/context-manifest.schema.json`, `execution-step.schema.json`,
+  `model-profile.schema.json`.
+- `_templates/manifest.json`, `model-profile.json`, plus the existing
+  workflow/stage/reference starters.
+- Five workflow folders: `10_merchant_discovery` (with seven stage contracts
+  and four references), and contract-only `20`–`50`.
+- `_tools/validate_icm.mjs`: manifests validate against the schemas; declared
+  files exist; stages declare ownership, input/output, validation, failure,
+  retry, side effect, approval, budget and observability; external-send or
+  financial steps require approval; tool names exist in `api/src/tools.ts`;
+  links resolve; no obvious secret appears; the generated registry is fresh.
+
+**Decisions**
+
+- Manifests are **JSON** (`manifest.json`), not YAML. JSON avoids a YAML parser
+  dependency in both the Worker and the validator, and validates directly
+  against JSON Schema. The proposal's target structure is updated to match.
+- Validation runs in Node (`_tools/validate_icm.mjs`), so it uses the runtime
+  already required by the repository and needs no Python package.
+- The runtime registry is generated (`api/src/icm-registry.ts`) and checked for
+  freshness. The Worker never reads the filesystem at request time.
+
+**Verification**
+
+- `node _tools/validate_icm.mjs` — 5 manifests, 31 stages, 41 declared files,
+  67 internal links, 28 tools; no errors (five duplicate-guidance warnings).
+- `cd api && npx tsc --noEmit` — pass.
+
+---
+
+## Milestone 3 — Runtime ICM loader (complete, flagged)
+
+**Goal:** let a run load the selected workflow's declared context without
+loading the whole tree, and never silently truncate governance.
+
+**Implemented**
+
+- `api/scripts/generate-icm-registry.mjs` compiles the manifests and their
+  declared Markdown into `api/src/icm-registry.ts`.
+- `api/src/icm.ts`: `listWorkflows`, `manifest`, `declaredFiles`, `readFile`
+  (allowlisted to declared files), `assembleContext` (mandatory first, optional
+  until the role budget, trimmed files reported), `describeWorkflow`,
+  `catalogue`, and `icmEnabled`.
+- `ContextBudgetExceeded` is explicit: mandatory context that does not fit the
+  role budget fails the run; it is never shortened.
+- `api/src/runner.ts`: when `ICM_ENABLED` is on and `runs.workflow` is set, the
+  declared context is added once, before the first turn, and recorded as
+  `context_loaded` / `context_trimmed` events.
+- `read_workflow` tool: list workflows, read a contract, or read one declared
+  reference file. It cannot read an undeclared path.
+- `GET /api/workflows` returns the catalogue without file bodies.
+- `api/src/model-profiles.ts`: profiles start `unmeasured`; role routing is
+  gated by `ICM_MODEL_ROUTING` and has no effect until a role is approved.
+
+**Verification**
+
+- `api/test/discovery.test.ts` covers context assembly, allowlisting, overflow,
+  the catalogue, and the API route.
+- `cd api && npx tsc --noEmit` — pass.
+
+---
+
+## Milestone 4 — Merchant discovery engine (complete)
+
+**Goal:** replace ad-hoc searches with a deterministic, resumable job that
+persists provenance and never fabricates contact data.
+
+**Implemented**
+
+- `api/src/discovery.ts`:
+  - area resolution once (Nominatim, then Photon) and a stable query matrix,
+    including a 2×2 grid for dense areas;
+  - Overpass queries with mirror fallback and a bounded timeout;
+  - every raw element persisted as a `discovery_candidates` row before the next
+    query (`on conflict` on the source ref), so a crash loses at most the
+    current query;
+  - exact-match normalisation (name, domain, phone, email) with the raw value
+    kept;
+  - conservative promotion: link or mark `duplicate`, never merge on name alone
+    across areas, fill only missing fields, and record a `contact_evidence` row
+    for every saved field;
+  - bounded deterministic verification (syntax, MX, phone, reachability); never
+    sets `verified` without a provider;
+  - fixed-score ranking with reasons and explicit exclusion of public
+    facilities;
+  - `createJob`, `advanceJob`, `cancelJob`, `listJobs`, `jobDetail`, `rankJob`.
+- Tools: `start_discovery` and `check_discovery` (dome only). Discovery has no
+  draft or send tool.
+- API: `GET/POST /api/discovery`, `GET /api/discovery/:id`,
+  `POST /api/discovery/:id/advance`, `POST /api/discovery/:id/cancel`.
+
+**Verification**
+
+- `api/test/discovery.test.ts` (14 tests): area resolution, query matrix,
+  persistence, evidence, dedupe, resume, dirty listing, cross-area name
+  collision, provider outage, deterministic ranking, idempotency, API routes.
+- `cd api && npm test` — 134 tests pass (108 agents, 14 discovery, 9 Phase B
+  runtime, 3 migration).
+
+**Measured effect**
+
+- A resumed job does not duplicate a contact and does not lose a candidate.
+- An invalid email is never promoted; the raw phone is kept and its normalised
+  key is separate.
+- Every saved email, phone, website and address has dated evidence.
+
+**Known limits**
+
+- No end-to-end evaluation on a real area has been recorded yet, so the
+  workflow is `implemented`, not `verified`.
+- Google Places is still an alternative source for the manual `search_places`
+  tool; the discovery engine currently uses OSM only.
+- Enrichment from a candidate's own website is described in stage 04 but is not
+  yet run automatically inside the job; the existing `read_website` /
+  `find_email` tools cover it when a model asks.
+
+---
+
+## Milestone 5 — Model efficiency and product readiness (in progress)
+
+**Implemented**
+
+- `api/scripts/benchmark-models.mjs`: a fixed, deterministic task set for
+  `plan`, `act`, `review`, `extract` and `write`; measures success, unsupported
+  claims, tool-arg validity, JSON validity, latency and estimated cost. It is
+  manual and live; CI does not call a provider.
+- `_shared/model-profiles.md` and `api/src/model-profiles.ts` record the
+  policy: no role is approved until a benchmark result is reviewed.
+- `docs/OPERATIONS.md`: deploy order, additive-migration rules, environment
+  flags, what to watch, run recovery, ICM regeneration, retention, rollback.
+- `api/src/icm.ts` adds deterministic workflow selection (`selectWorkflow`):
+  an obvious ask maps to one workflow; anything else has no workflow. A run
+  accepts an explicit `workflow` only when the manifest declares it. Selection
+  happens only when `ICM_ENABLED` is on, so default behaviour is unchanged.
+- Tenant isolation: `api/test/discovery.test.ts` proves a job is not visible,
+  readable, advanceable, or cancellable from another workspace.
+- `api/test/discovery.test.ts` covers workflow selection and the recorded
+  `runs.workflow` through the API.
+
+**Verification**
+
+- `cd api && npx tsc --noEmit` — pass.
+- `cd api && npm test` — 138 tests pass (108 agents, 18 discovery, 9 Phase B
+  runtime, 3 migration).
+- `node _tools/validate_icm.mjs` — no errors.
+
+**Remaining**
+
+- Run the benchmark against the models on the account and record the result.
+- End-to-end evaluation of `10_merchant_discovery` on a fixed real area.
+- Alerting is documented but not yet wired to a pager or inbox.
+
+---
+
+## How to verify the current state
+
+```sh
+cd api
+npx tsc --noEmit
+npm run db:up
+npm test
+npm run db:down
+
+cd ../web
+npm run build
+
+cd ..
+node _tools/validate_icm.mjs
+node api/scripts/generate-icm-registry.mjs --stdout > /dev/null
+```

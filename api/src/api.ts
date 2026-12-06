@@ -14,6 +14,9 @@ import { listModels } from './groq'
 import { compose } from './compose'
 import { activeGoals, withProgress, usedThisMonth, METRICS, type Goal } from './goals'
 import { verifySvix, handleResendEvent } from './resend-inbound'
+import { cleanBudgetInput } from './budget'
+import * as discovery from './discovery'
+import { catalogue, icmEnabled, selectWorkflow, manifest } from './icm'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
 
@@ -159,7 +162,15 @@ export function makeApi(w: Wiring) {
         const [latest] = await d.sql<{ id: number }>(`select id from runs where workspace_id = $1 and kind = $2 and thread_id = (select thread_id from runs where workspace_id = $1 and id = $3) order by id desc limit 1`, [wid, kind, Number(b.thread)])
         if (latest && await resumeRun(d, wid, Number(latest.id))) return c.json({ id: Number(latest.id), resumed: true }, 200)
       }
-      const id = await startRun(d, wid, kind, withFiles(text.slice(0, 4000), files.filter((f: { text: string }) => f.text.trim())), 'ask', b.thread ? Number(b.thread) : null)
+      // The workflow is chosen by code, not by the model. An explicit id is
+      // accepted only if it is a declared workflow; otherwise an obvious ask
+      // maps to one deterministic workflow. Anything else has no workflow.
+      const asked = b.workflow ? String(b.workflow).slice(0, 120) : null
+      const workflow = asked && manifest(asked) ? asked : (icmEnabled(d) ? selectWorkflow(kind, text) : null)
+      const id = await startRun(d, wid, kind, withFiles(text.slice(0, 4000), files.filter((f: { text: string }) => f.text.trim())), 'ask', b.thread ? Number(b.thread) : null, {
+        budget: cleanBudgetInput(b.budget) ?? undefined,
+        workflow,
+      })
       return c.json({ id }, 201)
     } catch (e) { return c.json({ error: (e as Error).message }, 400) }
   })
@@ -229,12 +240,28 @@ export function makeApi(w: Wiring) {
     if (!one) return c.json({ error: 'No such run.' }, 404)
     // the whole conversation this run belongs to
     const runs = await d.sql<Record<string, any>>(
-      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at, plan, review, rating, rating_note, turns >= ${MAX_TURNS} as ran_out from runs where thread_id = $1 order by id`, [one.thread_id])
+      `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at,
+              plan, review, rating, rating_note, workflow, attempt, turns >= ${MAX_TURNS} as ran_out
+         from runs where thread_id = $1 order by id`, [one.thread_id])
     for (const r of runs) {
       r.steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [r.id])
-      r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error from approvals where run_id = $1 order by id`, [r.id])
+      r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error, delivery_state, provider_message_id from approvals where run_id = $1 order by id`, [r.id])
     }
     return c.json({ thread_id: Number(one.thread_id), runs })
+  })
+  // Ordered, replayable activity: a reconnecting client can ask for everything
+  // after the last sequence number it saw. The SSE stream itself is unchanged.
+  app.get('/runs/:id/events', async (c) => {
+    const d = c.get('d'), id = Number(c.req.param('id'))
+    const [one] = await d.sql(`select 1 from runs where workspace_id = $1 and id = $2`, [ws(c), id])
+    if (!one) return c.json({ error: 'No such run.' }, 404)
+    const after = Math.max(0, Number(c.req.query('after') ?? 0) || 0)
+    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 200) || 200, 1), 500)
+    const events = await d.sql(
+      `select id, seq, turn, type, payload, created_at from run_events
+        where workspace_id = $1 and run_id = $2 and seq > $3 order by seq limit $4`,
+      [ws(c), id, after, limit])
+    return c.json({ run_id: id, after, events })
   })
 
   // approvals
@@ -532,6 +559,42 @@ export function makeApi(w: Wiring) {
     const rows = await c.get('d').sql(`delete from memories where workspace_id = $1 and id = $2 returning id`, [ws(c), Number(c.req.param('id'))])
     return rows.length ? c.json({ ok: true }) : c.json({ error: 'Not found.' }, 404)
   })
+
+  // discovery: the deterministic, resumable merchant search
+  app.get('/discovery', async (c) => {
+    const rows = await discovery.listJobs(c.get('d'), ws(c), num(c.req.query('limit'), 20, 100))
+    return c.json(rows.map((j) => ({
+      id: j.id, objective: j.objective, area: j.area, categories: j.categories, status: j.status,
+      stats: j.stats, error: j.error, created_at: (j as any).created_at, updated_at: (j as any).updated_at,
+    })))
+  })
+  app.post('/discovery', async (c) => {
+    const d = c.get('d'), w = ws(c), b = await c.req.json().catch(() => ({}))
+    if (!String(b.area ?? '').trim()) return c.json({ error: 'Say which area to search.' }, 400)
+    const job = await discovery.createJob(d, w, {
+      kind: 'dome', objective: String(b.objective ?? `Find health businesses in ${b.area}`), area: b.area,
+      categories: b.categories, max_total: b.max_total, grid: !!b.grid, run_id: null, idempotency_key: b.idempotency_key ?? null,
+    })
+    if (b.advance !== false) await discovery.advanceJob(d, w, job.id, { maxQueries: num(b.queries, 2, 12) })
+    return c.json(await discovery.jobDetail(d, w, job.id))
+  })
+  app.get('/discovery/:id', async (c) => {
+    const detail = await discovery.jobDetail(c.get('d'), ws(c), Number(c.req.param('id')))
+    return detail ? c.json(detail) : c.json({ error: 'No such discovery job.' }, 404)
+  })
+  app.post('/discovery/:id/advance', async (c) => {
+    const d = c.get('d'), w = ws(c), id = Number(c.req.param('id'))
+    const b = await c.req.json().catch(() => ({}))
+    const r = await discovery.advanceJob(d, w, id, { maxQueries: num(b.queries, 2, 12) })
+    return c.json({ ...(await discovery.jobDetail(d, w, id)), result: { queries: r.queries, saved: r.saved, duplicates: r.duplicates, error: r.error ?? null } })
+  })
+  app.post('/discovery/:id/cancel', async (c) => {
+    const ok = await discovery.cancelJob(c.get('d'), ws(c), Number(c.req.param('id')))
+    return ok ? c.json({ ok: true }) : c.json({ error: 'No such running job.' }, 404)
+  })
+
+  // the ICM catalogue (read only)
+  app.get('/workflows', (c) => c.json({ workflows: catalogue(), enabled: /^(1|true|on|yes)$/i.test(String(c.get('d').env.ICM_ENABLED ?? '')) }))
 
   // workspace settings
   app.get('/settings', async (c) => {

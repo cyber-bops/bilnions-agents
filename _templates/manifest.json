@@ -1,0 +1,90 @@
+{
+  "$schema": "../_schemas/context-manifest.schema.json",
+  "id": "00_workflow_name",
+  "name": "Workflow name",
+  "version": 1,
+  "status": "draft",
+  "priority": 50,
+  "owner": "Owner",
+  "objective": "One sentence describing the job.",
+  "task_types": ["task type"],
+  "agents": ["dome"],
+  "required_files": [
+    {
+      "path": "workflows/00_workflow_name/CONTEXT.md",
+      "role": "contract",
+      "mandatory": true,
+      "inject": "summary"
+    },
+    {
+      "path": "_shared/governance.md",
+      "role": "governance",
+      "mandatory": true,
+      "inject": "full"
+    }
+  ],
+  "optional_references": [],
+  "agent_instructions": {
+    "dome": "One sentence of agent-specific guidance."
+  },
+  "required_schemas": [],
+  "dependencies": {
+    "workflows": [],
+    "tables": [],
+    "tools": []
+  },
+  "context_budget": {
+    "max_input_tokens": 24000,
+    "max_output_tokens": 1500,
+    "role_budgets": {
+      "plan": 6000,
+      "act": 24000,
+      "review": 12000,
+      "extract": 8000
+    },
+    "mandatory_overflow": "fail"
+  },
+  "model_roles": {
+    "plan": "strongest available",
+    "act": "agent model",
+    "review": "strongest available"
+  },
+  "stages": [
+    {
+      "id": "01_stage_name",
+      "name": "Stage name",
+      "execution": "DETERMINISTIC",
+      "input": ["input record"],
+      "output": ["output record"],
+      "validation": ["concrete check"],
+      "failure": {
+        "persist": "what is saved",
+        "retry": "how it retries",
+        "report": "what the person sees"
+      },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "none",
+      "budget": {
+        "tool_calls": 0,
+        "wall_clock_seconds": 30,
+        "tokens": 0
+      },
+      "observability": {
+        "events": ["stage_started", "stage_completed", "stage_failed"],
+        "tool_calls": true
+      }
+    }
+  ],
+  "acceptance_criteria": ["A measurable outcome."],
+  "benchmark_tasks": ["A realistic task and its expected result."],
+  "approval": {
+    "default": "required",
+    "auto_send": "never"
+  },
+  "retention": {
+    "jobs_days": 90,
+    "candidates_days": 30,
+    "evidence_days": 730
+  }
+}

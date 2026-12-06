@@ -11,10 +11,16 @@ const DB_URL = process.env.DATABASE_URL_TEST ?? 'postgres://za:za@localhost:5432
 export const pool = new pg.Pool({ connectionString: DB_URL, max: 4 })
 export const sql: Sql = async (text, params = []) => (await pool.query(text, params as any[])).rows
 
-export async function fresh() {
-  await pool.query('drop schema if exists public cascade; create schema public;')
+// Apply every migration in order. Kept separate from `fresh` so a test can
+// prove the migrations are safe to run twice.
+export async function applyMigrations() {
   const dir = new URL('../migrations/', import.meta.url).pathname
   for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) await pool.query(readFileSync(dir + f, 'utf8'))
+}
+
+export async function fresh() {
+  await pool.query('drop schema if exists public cascade; create schema public;')
+  await applyMigrations()
 }
 
 export const ENV: Env = {
@@ -27,7 +33,7 @@ type Call = { url: string; body: any; headers: Record<string, string> }
 type ModelTurn = { content?: string; calls?: { name: string; args: unknown }[] }
 
 // A stand-in network. `model` is the script of turns Groq will answer with.
-export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; learn?: unknown; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string } = {}) {
+export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendFails?: boolean; sites?: Record<string, string>; osm?: { bbox?: string[]; elements: unknown[] }; retired?: string[]; available?: string[]; zome?: Record<string, unknown>; zomeStatus?: number; plan?: unknown; review?: unknown; busy?: { times: number; wait: string }; badCall?: number; overpassDown?: boolean | 'html'; learn?: unknown; nominatimDown?: boolean; web?: { title: string; url: string; content: string }[]; extract?: string; dnsMx?: boolean } = {}) {
   const calls: Call[] = []
   const model = [...(opts.model ?? [])]
   let n = 0
@@ -80,6 +86,7 @@ export function fakeNet(opts: { model?: ModelTurn[]; places?: unknown[]; resendF
     }
     if (url.includes('api.tavily.com/extract')) return json({ results: [{ url: body?.urls?.[0], raw_content: opts.extract ?? '' }] })
     if (url.includes('api.tavily.com')) return json({ results: opts.web ?? [] })
+    if (url.includes('cloudflare-dns.com')) return json({ Status: 0, Answer: opts.dnsMx === false ? [] : [{ type: 15, data: '10 mail.example.' }] })
     if (url.includes('nominatim') && opts.nominatimDown) return new Response('<html>blocked</html>', { status: 200 })
     if (url.includes('nominatim.openstreetmap.org')) return json(opts.osm?.bbox ? [{ boundingbox: opts.osm.bbox, display_name: 'Lekki' }] : [])
     if (url.includes('overpass-api.de') && opts.overpassDown) return opts.overpassDown === 'html' ? new Response('<html>Too busy</html>', { status: 200, headers: { 'content-type': 'text/html' } }) : json({}, 522)

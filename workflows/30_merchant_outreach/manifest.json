@@ -1,0 +1,137 @@
+{
+  "$schema": "../../_schemas/context-manifest.schema.json",
+  "id": "30_merchant_outreach",
+  "name": "Merchant outreach",
+  "version": 1,
+  "status": "contract",
+  "priority": 30,
+  "owner": "Growth",
+  "objective": "Draft a short, specific first email to a saved contact and put it in the approval queue without sending.",
+  "task_types": ["draft a first email", "rewrite a draft after review", "draft an internal recommendation"],
+  "agents": ["dome"],
+  "required_files": [
+    { "path": "workflows/30_merchant_outreach/CONTEXT.md", "role": "contract", "mandatory": true, "inject": "summary" },
+    { "path": "_shared/governance.md", "role": "governance", "mandatory": true, "inject": "full" },
+    { "path": "_shared/voice.md", "role": "reference", "mandatory": true, "inject": "full" },
+    { "path": "_shared/company.md", "role": "reference", "mandatory": true, "inject": "summary" }
+  ],
+  "optional_references": [
+    { "path": "_shared/quality/checks.md", "role": "reference", "mandatory": false, "inject": "summary" }
+  ],
+  "agent_instructions": {
+    "dome": "Draft only. Never send. One idea, one proof, one ask. Do not write to a DNC contact or guess an address."
+  },
+  "required_schemas": ["contacts", "approvals", "messages", "do_not_contact", "run_events"],
+  "dependencies": {
+    "workflows": ["20_merchant_research"],
+    "tables": ["contacts", "approvals", "messages", "do_not_contact"],
+    "tools": ["list_contacts", "read_messages", "read_website", "find_email", "draft_email", "draft_team_email", "read_skill", "read_workflow"]
+  },
+  "context_budget": {
+    "max_input_tokens": 24000,
+    "max_output_tokens": 1500,
+    "role_budgets": { "plan": 6000, "act": 24000, "review": 12000, "extract": 8000 },
+    "mandatory_overflow": "fail"
+  },
+  "model_roles": { "plan": "strongest available", "act": "agent model", "review": "strongest available" },
+  "stages": [
+    {
+      "id": "01_select",
+      "name": "Select an eligible contact",
+      "execution": "DETERMINISTIC",
+      "input": ["contacts.id", "contacts.email", "contacts.stage", "do_not_contact"],
+      "output": ["selected contact"],
+      "validation": ["email present", "not DNC", "no duplicate pending draft"],
+      "failure": { "persist": "nothing", "retry": "0", "report": "why the contact is not eligible" },
+      "retry": 0,
+      "side_effect": "read",
+      "approval": "none",
+      "budget": { "tool_calls": 2, "wall_clock_seconds": 10, "tokens": 0 },
+      "observability": { "events": ["outreach_selected"], "tool_calls": true }
+    },
+    {
+      "id": "02_personalise",
+      "name": "Find one true, specific detail",
+      "execution": "HYBRID",
+      "input": ["contacts.website", "contact_evidence", "messages"],
+      "output": ["opening line", "source"],
+      "validation": ["detail appears in a source read this run"],
+      "failure": { "persist": "no detail", "retry": "0", "report": "generic opening removed" },
+      "retry": 0,
+      "side_effect": "external_read",
+      "approval": "none",
+      "budget": { "tool_calls": 2, "wall_clock_seconds": 30, "tokens": 0 },
+      "observability": { "events": ["outreach_personalised"], "tool_calls": true }
+    },
+    {
+      "id": "03_draft",
+      "name": "Write the email",
+      "execution": "LLM",
+      "input": ["selected contact", "opening line", "voice rules"],
+      "output": ["approvals row"],
+      "validation": ["one idea and one ask", "length guidance", "no invented fact"],
+      "failure": { "persist": "no draft", "retry": "0", "report": "could not draft" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1200 },
+      "observability": { "events": ["outreach_drafted"], "tool_calls": false }
+    },
+    {
+      "id": "04_self_check",
+      "name": "Check claims, voice and gates",
+      "execution": "DETERMINISTIC",
+      "input": ["draft", "evidence", "do_not_contact"],
+      "output": ["pass/fail", "reasons"],
+      "validation": ["no unsupported claim", "no DNC", "no duplicate", "no AI tells"],
+      "failure": { "persist": "draft kept pending", "retry": "0", "report": "what failed" },
+      "retry": 0,
+      "side_effect": "none",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 5, "tokens": 0 },
+      "observability": { "events": ["outreach_checked"], "tool_calls": false }
+    },
+    {
+      "id": "05_review",
+      "name": "Second pair of eyes",
+      "execution": "LLM",
+      "input": ["draft", "rules", "evidence"],
+      "output": ["fixed draft or pass", "notes"],
+      "validation": ["valid JSON", "no invented defect"],
+      "failure": { "persist": "draft unchanged", "retry": "0", "report": "review unavailable" },
+      "retry": 0,
+      "side_effect": "database_write",
+      "approval": "none",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 30, "tokens": 1800 },
+      "observability": { "events": ["outreach_reviewed"], "tool_calls": false }
+    },
+    {
+      "id": "06_approval",
+      "name": "Wait for a person",
+      "execution": "HUMAN_APPROVAL",
+      "input": ["pending approval"],
+      "output": ["approved or declined"],
+      "validation": ["no send before approval", "verified gate for auto-send"],
+      "failure": { "persist": "pending or failed state", "retry": "bounded recovery", "report": "what is waiting" },
+      "retry": 1,
+      "side_effect": "external_send",
+      "approval": "required",
+      "budget": { "tool_calls": 0, "wall_clock_seconds": 300, "tokens": 0 },
+      "observability": { "events": ["approval_requested", "approval_decided", "send_sent", "send_ambiguous"], "tool_calls": false }
+    }
+  ],
+  "acceptance_criteria": [
+    "No email is sent without approval unless the verified-email gate passes.",
+    "No draft is created for a DNC contact or a contact without an email.",
+    "No duplicate pending draft exists for the same contact and purpose.",
+    "Every draft has one clear ask and no invented fact."
+  ],
+  "benchmark_tasks": [
+    "domain_verified contact does not auto-send.",
+    "DNC contact is refused before the approval row.",
+    "Duplicate draft is refused.",
+    "Seeded invented figure is caught and fixed."
+  ],
+  "approval": { "default": "required", "auto_send": "verified_only", "notes": "Auto-send requires approvals disabled, verified email, and a known source." },
+  "retention": { "jobs_days": 90, "candidates_days": 30, "evidence_days": 730 }
+}

@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agents.usezome.com/schemas/context-manifest.schema.json",
+  "title": "Zome workflow context manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "status",
+    "priority",
+    "owner",
+    "objective",
+    "task_types",
+    "agents",
+    "required_files",
+    "optional_references",
+    "agent_instructions",
+    "required_schemas",
+    "dependencies",
+    "context_budget",
+    "model_roles",
+    "stages",
+    "acceptance_criteria",
+    "benchmark_tasks",
+    "approval",
+    "retention"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[0-9]{2}_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["draft", "contract", "implemented", "verified", "deprecated"] },
+    "priority": { "type": "integer", "minimum": 1, "maximum": 99 },
+    "owner": { "type": "string", "minLength": 1 },
+    "objective": { "type": "string", "minLength": 1 },
+    "task_types": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "enum": ["dome", "bean", "block", "clock", "capsule"] }
+    },
+    "required_files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/fileRef" } },
+    "optional_references": { "type": "array", "items": { "$ref": "#/$defs/fileRef" } },
+    "agent_instructions": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "required_schemas": { "type": "array", "items": { "type": "string" } },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workflows", "tables", "tools"],
+      "properties": {
+        "workflows": { "type": "array", "items": { "type": "string" } },
+        "tables": { "type": "array", "items": { "type": "string" } },
+        "tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "context_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_input_tokens", "max_output_tokens", "role_budgets", "mandatory_overflow"],
+      "properties": {
+        "max_input_tokens": { "type": "integer", "minimum": 1 },
+        "max_output_tokens": { "type": "integer", "minimum": 1 },
+        "role_budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["plan", "act", "review", "extract"],
+          "properties": {
+            "plan": { "type": "integer", "minimum": 1 },
+            "act": { "type": "integer", "minimum": 1 },
+            "review": { "type": "integer", "minimum": 1 },
+            "extract": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "mandatory_overflow": { "enum": ["fail"] }
+      }
+    },
+    "model_roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan", "act", "review"],
+      "properties": {
+        "plan": { "type": "string" },
+        "act": { "type": "string" },
+        "review": { "type": "string" },
+        "extract": { "type": "string" }
+      }
+    },
+    "stages": { "type": "array", "minItems": 1, "items": { "$ref": "execution-step.schema.json" } },
+    "acceptance_criteria": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "benchmark_tasks": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "auto_send"],
+      "properties": {
+        "default": { "enum": ["required", "none"] },
+        "auto_send": { "enum": ["never", "verified_only"] },
+        "notes": { "type": "string" }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobs_days", "candidates_days", "evidence_days"],
+      "properties": {
+        "jobs_days": { "type": "integer", "minimum": 1 },
+        "candidates_days": { "type": "integer", "minimum": 1 },
+        "evidence_days": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "runtime_evidence": { "type": "array", "items": { "type": "string" } },
+    "evaluation_evidence": { "type": "array", "items": { "type": "string" } },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "fileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "role", "mandatory"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["governance", "contract", "stage", "reference", "schema", "agent", "task"] },
+        "mandatory": { "type": "boolean" },
+        "inject": { "enum": ["full", "summary", "on_demand"] }
+      }
+    }
+  }
+}

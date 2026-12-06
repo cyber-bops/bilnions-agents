@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agents.usezome.com/schemas/model-profile.schema.json",
+  "title": "Zome model capability profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "provider",
+    "context_window",
+    "supports_tools",
+    "supports_json",
+    "status",
+    "approved_roles"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "model": { "type": "string", "minLength": 1 },
+    "provider": { "type": "string", "minLength": 1 },
+    "context_window": { "type": "integer", "minimum": 1 },
+    "supports_tools": { "type": "boolean" },
+    "supports_json": { "type": "boolean" },
+    "status": { "enum": ["unmeasured", "measured", "approved", "deprecated"] },
+    "approved_roles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["plan", "act", "review", "extract", "write"] }
+    },
+    "benchmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness_version", "ran_at", "tasks", "success_rate"],
+      "properties": {
+        "harness_version": { "type": "string", "minLength": 1 },
+        "ran_at": { "type": "string", "format": "date" },
+        "tasks": { "type": "integer", "minimum": 1 },
+        "success_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unsupported_claims": { "type": "integer", "minimum": 0 },
+        "tool_arg_validity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "json_validity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "latency_ms_median": { "type": "number", "minimum": 0 },
+        "latency_ms_p95": { "type": "number", "minimum": 0 },
+        "cost_per_task_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "notes": { "type": "string" }
+  }
+}
