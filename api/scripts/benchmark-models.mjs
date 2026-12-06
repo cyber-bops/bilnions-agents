@@ -6,6 +6,7 @@
 // result in `_shared/model-profiles.md` and `api/src/model-profiles.ts`.
 //
 //   GROQ_API_KEY=... node api/scripts/benchmark-models.mjs [model ...]
+//   # or put GROQ_API_KEY=... in api/.dev.vars (gitignored) and run it plainly
 //
 // What it measures:
 //   - task success against deterministic checks (not model self-report)
@@ -18,6 +19,18 @@
 const VERSION = '1'
 const ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions'
 const MODELS_ENDPOINT = 'https://api.groq.com/openai/v1/models'
+
+// A local, gitignored api/.dev.vars is enough. It is the same file `wrangler
+// dev` reads, so the key never has to be pasted into a command or a chat.
+try {
+  const { readFileSync } = await import('node:fs')
+  const text = readFileSync(new URL('../.dev.vars', import.meta.url), 'utf8')
+  for (const line of text.split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line)
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '')
+  }
+} catch { /* no local file: fall back to the environment */ }
+
 const KEY = process.env.GROQ_API_KEY
 if (!KEY) {
   console.error('Set GROQ_API_KEY to run the live benchmark.')
