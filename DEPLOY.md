@@ -49,6 +49,7 @@ Optional flags, off unless set:
   effect yet.
 - `EMAIL_VERIFY_API_KEY` enables mailbox verification. Without it, an email
   stops at `domain_verified` and is never marked `verified`.
+- `DISCOVERY_MIN_INTERVAL_MS` (optional, default 1000) is the minimum gap between Overpass requests inside one discovery call.
 - `OVERPASS_URL` points discovery at a specific Overpass mirror, tried before
   the built-in list. Use it during a provider outage; no deploy is needed.
 
@@ -60,7 +61,7 @@ node api/scripts/generate-icm-registry.mjs
 node _tools/validate_icm.mjs
 ```
 
-The migrations `0008`–`0011` are additive. Apply them before deploying a Worker
+The migrations `0008`–`0012` are additive. Apply them before deploying a Worker
 that uses discovery or run events.
 
 ## 4. The dashboard (a Worker serving static files)

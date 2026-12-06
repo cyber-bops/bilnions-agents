@@ -4,6 +4,7 @@ import type { Deps, Env, Sql } from './env'
 import { makeApi } from './api'
 import { runDueAgents, resumeRuns } from './schedule'
 import { runDueBriefings } from './briefing'
+import { resumeDiscoveryJobs } from './discovery'
 import { receive, threadId } from './inbound'
 
 // The Worker: the dashboard API on /api, a cron every 2 minutes for
@@ -24,6 +25,8 @@ export default {
     const d = deps(env)
     ctx.waitUntil((async () => {
       await resumeRuns(d, env.WORKSPACE)
+      // finish discovery jobs that nobody is advancing; a failure here must not stop the rest
+      await resumeDiscoveryJobs(d, env.WORKSPACE).catch((e) => console.error('discovery resume failed', e))
       await runDueBriefings(d, env.WORKSPACE)
       await runDueAgents(d, env.WORKSPACE)
     })())

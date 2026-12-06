@@ -6,6 +6,9 @@ export type Env = {
   PLACES_API_KEY?: string
   // optional Overpass mirror, tried before the built-in list
   OVERPASS_URL?: string
+  // minimum gap between Overpass requests inside one discovery run, in ms
+  // (default 1000: the public servers ask for fair use)
+  DISCOVERY_MIN_INTERVAL_MS?: string
   // signing secret of the Resend webhook that delivers replies (whsec_…)
   RESEND_WEBHOOK_SECRET?: string
   // a Full access Resend key, used only to read received replies (a Sending

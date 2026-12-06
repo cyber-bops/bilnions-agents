@@ -26,7 +26,7 @@ Never deploy a Worker that expects a column before the migration that adds it.
 - Use `if not exists` and nullable columns with defaults so a re-run is safe.
 - Do not drop or rename a column in the same change that stops using it. Stop
   writing first, then remove in a later, separately reviewed change.
-- Phase B added `0008`–`0011`. They are required for discovery, run events,
+- Phase B added `0008`–`0011`; `0012_discovery_plan.sql` adds a job lease and a per-candidate plan reference. They are required for discovery, run events,
   tool-call audit, idempotency and attempt fencing.
 - Test a migration locally against the test database before production:
 
@@ -44,6 +44,7 @@ npm run db:down
 | `ICM_ENABLED` | off | Load the selected workflow's declared context into a run. |
 | `ICM_MODEL_ROUTING` | off | Allow plan/review to use a benchmark-approved model. No role is approved yet. |
 | `EMAIL_VERIFY_API_KEY` | unset | Enables mailbox verification. Without it, email stops at `domain_verified`. |
+| `DISCOVERY_MIN_INTERVAL_MS` | 1000 | Minimum gap in ms between Overpass requests within one discovery call. |
 | `OVERPASS_URL` | unset | An Overpass mirror tried before the built-in list, for provider outages. |
 
 Turning a flag on changes behaviour. Deploy it separately from a code change

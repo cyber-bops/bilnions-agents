@@ -246,6 +246,64 @@ persists provenance and never fabricates contact data.
 
 ---
 
+## Phase 2: discovery coverage (branch `discovery-coverage`)
+
+**Verified baseline first.** The ZIP was byte-identical to GitHub `main` at
+`eaed484`; `70c092d` is an ancestor of `main`. 140 tests, typecheck, web build
+and ICM validation all passed before any change.
+
+**Problems found in the code (beyond the two the audit named)**
+
+- `buildQueryMatrix` ended in `slice(0, 12)` with tiles outermost, so a 4-tile
+  grid with 4+ categories silently lost the last tiles.
+- Each Overpass query ended `out ... 120`: a dense tile was silently cut at 120.
+- A failed query left the cursor on itself, so one failing query blocked the job.
+- Reaching `max_total` ended the job with later queries unreported; promotion
+  was limited per call and a job could be marked `done` with candidates still `new`.
+- No lease: two callers could advance one job and overwrite each other.
+- `normaliseDomain` makes every Facebook/Instagram page `facebook.com` and every
+  Gmail address `gmail.com`; domain matching would merge unrelated clinics.
+- `search_places` deduplicated by lower-cased name only, merging same-name
+  businesses in different places, and capped at 50 without saying so.
+
+**Changes**
+
+- Complete, persisted, fairly ordered plan with per-entry status; request
+  budget; adaptive splitting of full tiles (depth 2, 400-entry ceiling);
+  explicit `deferred`/`failed`/`truncated` reporting; `coverage` in job stats.
+- Retries behind untried queries, 3 attempts, stop after two failures in a row.
+- Lease with fencing and heartbeat on every write; cancel is respected mid-call.
+- Rate limit (`DISCOVERY_MIN_INTERVAL_MS`) and bounded concurrency (default 1, max 3).
+- The cron resumes idle paused jobs (`resumeDiscoveryJobs`), oldest first.
+- One matcher (`sameBusiness`) and one dedupe for discovery and `search_places`;
+  shared hosts and free mailboxes are never identities; same-name needs the same
+  area or nearby coordinates.
+- `search_places` now calls `resolveAreaBox` / `overpassSearch` / `dedupeFound` /
+  `knownContacts`. Name, schema and result fields are unchanged; it now reports
+  merged duplicates, the 50-result cap and provider truncation (notes come first,
+  because older tool results are shortened from the end). It stays a separate
+  tool because it is an unsaved, single-call preview, and because the Google
+  Places path has no job equivalent.
+- Candidate rows are inserted in one statement per query (Worker subrequests).
+- Migration `0012_discovery_plan.sql` (additive): lease columns, `query_id`.
+- API: `POST /discovery` and `/advance` accept `max_queries`; `/advance` accepts
+  `concurrency`; job detail adds `plan`. Existing fields are unchanged.
+
+**Evidence.** 179 API tests pass (140 existing, 39 new in
+`api/test/discovery-plan.test.ts`), all against a simulated provider. No live
+provider was used. See the regression list in that file.
+
+**Not done / remaining risk**
+
+- Name+area matching is still weak for chains with identically named branches in
+  one suburb and no coordinates; they stay separate by design.
+- A job's `max_total` counts saved contacts, not candidates.
+- `verifyNew` still limits verification per call; website enrichment is Phase 3.
+- Plan sizes assume the Worker paid plan for subrequest allowance; the per-call
+  limit of 12 requests keeps a free-plan call near the limit but is not proven.
+
+---
+
 ## How to verify the current state
 
 ```sh
