@@ -1,3 +1,4 @@
+import { cancelRunTask, recoverRunTask } from './run-task'
 import type { Deps } from './env'
 import { lagos, LAGOS_OFFSET_MIN } from './util'
 import { startRun, execute, advance } from './runner'
@@ -128,6 +129,7 @@ async function failStaleRun(d: Deps, ws: string, runId: number, attempt: number,
     [ws, runId, attempt, text, d.now()])
   if (!rows.length) return false
   await d.sql(`insert into steps (run_id, icon, text, state) values ($1, 'x', $2, 'failed')`, [runId, text])
+  await cancelRunTask(d, ws, runId, reason, 'failed')
   if (reason === 'wall_clock') await recordEvent(d, ws, runId, 'budget', { kind: 'wall_clock', limit_seconds: Math.round(wallMs / 1000), by: 'recovery' }, { attempt: Number(rows[0].attempt) })
   await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'failed', reason, by: 'recovery' }, { attempt: Number(rows[0].attempt) })
   return true
@@ -150,6 +152,8 @@ export async function processQueue(d: Deps, ws: string, limit = 5): Promise<numb
       const locked = r.lock_until != null && new Date(r.lock_until).getTime() > now
       const fresh = new Date(r.alive).getTime() > now - stale
       if (locked || fresh) { await releaseJob(d, ws, j.id, stale); continue }
+      // Stage 3: claims left open by a dead worker become UNKNOWN outcomes (never re-run) before the run resumes
+      await recoverRunTask(d, ws, j.run_id, stale)
       const status = await execute(d, ws, j.run_id)
       ran++
       if (status === 'running') await releaseJob(d, ws, j.id, 0)

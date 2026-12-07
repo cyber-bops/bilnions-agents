@@ -1,3 +1,4 @@
+import { writeMemory } from './agent-memory'
 import type { Deps } from './env'
 import { Cancelled, isActive } from './cancel'
 import { MEETING_STATUS, parseLagos, fmtLagos, lagosMidnight, meetingsBetween, meetingLine } from './meetings'
@@ -709,6 +710,10 @@ const remember: Tool = {
        returning id`,
       [c.ws, a.everyone ? null : c.kind, text, c.runId, c.attempt])
     if (!saved.length) throw new Cancelled()
+    // Stage 3: also kept as structured memory. Written by the model, so it is stored unverified: it can be
+    // retrieved as a lead but is never presented as verified knowledge.
+    const key = text.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w.length > 2).slice(0, 8).join(' ') || 'note'
+    await writeMemory(c.d, { workspace: c.ws, category: 'durable_knowledge', key, content: text, sourceType: 'model', runId: c.runId, confidence: 0.4 }).catch((e) => console.error('structured memory failed', (e as Error).message))
     return 'Remembered.'
   },
 }
