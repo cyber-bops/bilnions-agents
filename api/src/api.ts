@@ -32,6 +32,7 @@ type V = { Bindings: Env; Variables: { d: Deps; user: User } }
 const num = (v: unknown, def: number, max: number) => Math.max(1, Math.min(Number(v) || def, max))
 
 export function makeApi(w: Wiring) {
+  const later = w.later // `w` is reused below for the workspace id
   const app = new Hono<V>().basePath('/api')
 
   app.use('*', async (c, next) => { c.set('d', w.deps(c.env)); await next() })
@@ -191,10 +192,24 @@ export function makeApi(w: Wiring) {
       return c.json(await after(status))
     }
     return streamSSE(c, async (s) => {
+      // A write to a client that has gone must never take the turn down with it: the turn
+      // is saved by the run itself, and the dashboard finds it by polling.
       let chain = Promise.resolve()
-      const status = await advance(d, w, id, (t) => { chain = chain.then(() => s.writeSSE({ event: 'text', data: JSON.stringify(t) })) })
-      await chain
-      await s.writeSSE({ event: 'done', data: JSON.stringify(await after(status)) })
+      const send = (event: string, data: string) => { chain = chain.then(() => s.writeSSE({ event, data })).catch(() => {}) }
+      // Words only flow while the model writes. A turn spends most of its time in tools or
+      // waiting on Groq, with nothing sent, and proxies close a connection that stays silent
+      // for about 100s: the dashboard then lost the turn's result. A ping every 10s keeps it open.
+      const ping = setInterval(() => send('ping', '1'), 10_000)
+      try {
+        // the turn is registered with the Worker so it finishes even if the tab closes mid-way
+        const turn = advance(d, w, id, (t) => send('text', JSON.stringify(t)))
+        void later(c, turn.catch(() => {}))
+        const status = await turn
+        await chain
+        const result = await after(status)
+        send('done', JSON.stringify(result))
+        await chain
+      } finally { clearInterval(ping) }
     })
   })
 
@@ -244,9 +259,16 @@ export function makeApi(w: Wiring) {
       `select id, kind, trigger, ask, status, model, answer, error, thread_id, tokens_in, tokens_out, started_at, finished_at,
               plan, review, rating, rating_note, workflow, attempt, turns >= ${MAX_TURNS} as ran_out
          from runs where thread_id = $1 order by id`, [one.thread_id])
+    // The dashboard asks for this every 3s while a run works. Two queries per run in the
+    // conversation meant 13+ database round trips a poll for a six-run thread.
+    const ids = runs.map((r) => Number(r.id))
+    const [steps, approvals] = await Promise.all([
+      d.sql<Record<string, any>>(`select run_id, icon, text, state, created_at from steps where run_id = any($1::bigint[]) order by id`, [ids]),
+      d.sql<Record<string, any>>(`select id, run_id, kind, type, title, detail, payload, status, error, delivery_state, provider_message_id from approvals where run_id = any($1::bigint[]) order by id`, [ids]),
+    ])
     for (const r of runs) {
-      r.steps = await d.sql(`select icon, text, state, created_at from steps where run_id = $1 order by id`, [r.id])
-      r.approvals = await d.sql(`select id, run_id, kind, type, title, detail, payload, status, error, delivery_state, provider_message_id from approvals where run_id = $1 order by id`, [r.id])
+      r.steps = steps.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => rest)
+      r.approvals = approvals.filter((x) => Number(x.run_id) === Number(r.id))
     }
     return c.json({ thread_id: Number(one.thread_id), runs })
   })

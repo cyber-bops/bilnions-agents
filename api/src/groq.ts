@@ -1,4 +1,5 @@
 import type { Deps } from './env'
+import { Cancelled } from './cancel'
 import { PREFERRED_IDS, type Provider, type ModelRequest, type ModelResult } from './model-registry'
 
 // Groq speaks the OpenAI chat-completions format, tools included.
@@ -19,8 +20,9 @@ const NOT_CHAT = /whisper|tts|guard|embed|distil|playai|orpheus|compound|prompt-
 
 export async function listModels(d: Deps): Promise<string[]> {
   if (!d.env.GROQ_API_KEY) return []
-  const r = await d.fetch('https://api.groq.com/openai/v1/models', { headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}` } })
-  if (!r.ok) return []
+  // bounded: this runs before planning and reviewing, and a hang here would freeze the whole run
+  const r = await d.fetch('https://api.groq.com/openai/v1/models', { headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}` }, signal: AbortSignal.timeout(8_000) }).catch(() => null)
+  if (!r || !r.ok) return []
   const body = (await r.json().catch(() => ({}))) as { data?: { id: string; active?: boolean }[] }
   return (body.data ?? []).filter((m) => m.active !== false && !NOT_CHAT.test(m.id)).map((m) => m.id)
 }
@@ -85,7 +87,7 @@ function why(model: string, need: number): string | null {
   if (x.tokens !== undefined && x.tokensBack && x.tokensBack > now && x.tokens < need) return 'was close to its limit for this minute'
   return null
 }
-async function onAccount(d: Deps): Promise<string[]> {
+export async function onAccount(d: Deps): Promise<string[]> {
   if (modelsCache && Date.now() - modelsCache.at < 5 * 60_000) return modelsCache.list
   const list = await listModels(d).catch(() => [])
   if (list.length) modelsCache = { at: Date.now(), list }
@@ -93,19 +95,33 @@ async function onAccount(d: Deps): Promise<string[]> {
 }
 
 // Short waits happen here; anything longer becomes a pause the run resumes from.
-type Body = { choices?: { message: Reply['message'] }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
+type Body = { choices?: { message: Reply['message']; finish_reason?: string | null }[]; usage?: Reply['usage']; error?: { message?: string; code?: string } }
 
-async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string) => void) {
+// A turn that stops being active (Stop pressed, or a newer Worker took over) aborts
+// `outer`, and the model call stops with it instead of spending tokens nobody will read.
+const either = (a: AbortSignal, b?: AbortSignal): AbortSignal => {
+  if (!b) return a
+  const c = new AbortController(), go = () => c.abort()
+  if (a.aborted || b.aborted) c.abort()
+  a.addEventListener('abort', go, { once: true }); b.addEventListener('abort', go, { once: true })
+  return c.signal
+}
+// A stream that goes quiet this long has stalled; waiting out the full 90s only freezes the run.
+const STALL_MS = 30_000
+
+async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string) => void, outer?: AbortSignal) {
   const model = String(body.model)
   for (let attempt = 0; ; attempt++) {
+    if (outer?.aborted) throw new Cancelled()
     let r: Response
     try {
       r = await d.fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST', signal: AbortSignal.timeout(90_000),
+        method: 'POST', signal: either(AbortSignal.timeout(90_000), outer),
         headers: { authorization: `Bearer ${d.env.GROQ_API_KEY}`, 'content-type': 'application/json' },
         body: JSON.stringify(onText ? { ...body, stream: true, stream_options: { include_usage: true } } : body),
       })
     } catch (e) {
+      if (outer?.aborted) throw new Cancelled()
       // no answer at all (a timeout, a dropped connection)
       if (attempt < 1) continue
       failed(model)
@@ -113,7 +129,15 @@ async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string)
     }
     noteLimits(model, r)
     const streamed = onText && r.ok && (r.headers.get('content-type') ?? '').includes('event-stream')
-    const json = (streamed ? await readStream(r, onText!) : await r.json().catch(() => ({}))) as Body
+    let json: Body
+    try {
+      json = (streamed ? await readStream(r, onText!, outer) : await r.json().catch(() => ({}))) as Body
+    } catch (e) {
+      // the stream broke or stalled part-way: do not replay it (the words already went to the screen)
+      if (e instanceof Cancelled) throw e
+      failed(model)
+      throw new Down(`${model} stopped answering part-way: ${(e as Error).message}`)
+    }
     // while streaming, Groq reports a failed request inside a 200: treat it as the 400 it is
     if (streamed && json.error && !json.choices) r = new Response(null, { status: json.error.code === 'request_too_large' ? 413 : 400, headers: r.headers })
     if (r.status === 413 || json.error?.code === 'request_too_large') throw new TooBig(json.error?.message ?? 'The request is too large for this model')
@@ -132,13 +156,18 @@ async function post(d: Deps, body: Record<string, unknown>, onText?: (t: string)
 
 // A streamed reply, put back together into the same shape as a plain one. The
 // text is passed on as it arrives; tool calls come in pieces, by index.
-async function readStream(r: Response, onText: (t: string) => void): Promise<Body> {
-  let content = '', usage: Reply['usage'] | undefined, error: Body['error']
+async function readStream(r: Response, onText: (t: string) => void, outer?: AbortSignal): Promise<Body> {
+  let content = '', usage: Reply['usage'] | undefined, error: Body['error'], finish: string | null = null
   const calls: ToolCall[] = []
   const reader = r.body!.getReader(), dec = new TextDecoder()
   let buf = ''
   for (;;) {
-    const { value, done } = await reader.read()
+    if (outer?.aborted) { reader.cancel().catch(() => {}); throw new Cancelled() }
+    let stall: ReturnType<typeof setTimeout> | undefined
+    const { value, done } = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, no) => { stall = setTimeout(() => { reader.cancel().catch(() => {}); no(new Error(`no data for ${STALL_MS / 1000}s`)) }, STALL_MS) }),
+    ]).finally(() => clearTimeout(stall))
     if (done) break
     buf += dec.decode(value, { stream: true })
     let nl
@@ -152,6 +181,7 @@ async function readStream(r: Response, onText: (t: string) => void): Promise<Bod
       if (ev.error) error = ev.error
       const u = ev.usage ?? ev.x_groq?.usage
       if (u) usage = { prompt_tokens: u.prompt_tokens ?? 0, completion_tokens: u.completion_tokens ?? 0 }
+      if (ev.choices?.[0]?.finish_reason) finish = ev.choices[0].finish_reason
       const delta = ev.choices?.[0]?.delta
       if (!delta) continue
       if (delta.content) { content += delta.content; onText(delta.content) }
@@ -165,7 +195,7 @@ async function readStream(r: Response, onText: (t: string) => void): Promise<Bod
   }
   if (error && !content && !calls.length) return { error }
   const tool_calls = calls.filter(Boolean)
-  return { choices: [{ message: { content: content || null, tool_calls: tool_calls.length ? tool_calls : undefined } }], usage }
+  return { choices: [{ message: { content: content || null, tool_calls: tool_calls.length ? tool_calls : undefined }, finish_reason: finish }], usage }
 }
 
 // Each Groq model has its own limits. The chosen model answers unless it is
@@ -203,40 +233,60 @@ async function standIn<T>(d: Deps, model: string, need: number, call: (m: string
 // about how many tokens a request will use: its text, plus room for the reply
 const tokensFor = (body: unknown, reply: number) => Math.ceil(JSON.stringify(body).length / 3.5) + reply
 
-async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void) {
-  return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: 1500 }, onText)
+// Groq counts the room reserved for the reply (max_tokens) against the minute's
+// token budget before the model writes a word. 1,500 reserved on every turn
+// meant a tool-calling turn that writes 100 tokens still cost 1,500 of the
+// minute. A tool turn is short (a call and its arguments); only the final
+// answer needs room, so the turns that call tools reserve less.
+export const REPLY_TOKENS = { tools: 1200, answer: 1500 }
+export type ChatOpts = { signal?: AbortSignal; maxTokens?: number }
+
+async function once(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void, o: ChatOpts = {}) {
+  return post(d, { model, messages, tools: tools.length ? tools : undefined, tool_choice: tools.length ? 'auto' : undefined, temperature: 0.3, max_tokens: o.maxTokens ?? (tools.length ? REPLY_TOKENS.tools : REPLY_TOKENS.answer) }, onText, o.signal)
 }
 
 // `onText` receives the reply's words as Groq writes them.
-export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void): Promise<Reply> {
+export async function chat(d: Deps, model: string, messages: Msg[], tools: ToolSpec[], onText?: (t: string) => void, o: ChatOpts = {}): Promise<Reply> {
   if (!d.env.GROQ_API_KEY) throw new Error('The model is not connected: GROQ_API_KEY is not set')
-  const need = tokensFor({ messages, tools }, 1500)
-  let { res: { r, body }, used, stoodIn } = await standIn(d, model, need, (m) => once(d, m, messages, tools, onText))
+  const need = tokensFor({ messages, tools }, o.maxTokens ?? (tools.length ? REPLY_TOKENS.tools : REPLY_TOKENS.answer))
+  let { res: { r, body }, used, stoodIn } = await standIn(d, model, need, (m) => once(d, m, messages, tools, onText, o))
   let switchedFrom: string | undefined
   // the model was retired or is not on this account: use the best one that is
   const gone = r.status === 404 || body.error?.code === 'model_not_found' || body.error?.code === 'model_decommissioned' || /decommissioned|does not exist/i.test(body.error?.message ?? '')
   if (!r.ok && gone) {
     const next = bestOf((await listModels(d)).filter((m) => m !== model))
     if (next) {
-      ;({ r, body } = await once(d, next, messages, tools, onText))
+      ;({ r, body } = await once(d, next, messages, tools, onText, o))
       used = next; switchedFrom = model
     }
   }
   // the model wrote a tool call that does not fit the tool: tell it what was wrong and let it try again
   for (let n = 0; n < 2 && r.status === 400 && isBadToolCall(body.error); n++) {
     const fix: Msg = { role: 'user', content: `Your last tool call was rejected: ${body.error?.message ?? 'it did not match the tool'}. Call the tool again with valid arguments. Leave out any optional argument you do not need instead of sending null.` }
-    ;({ r, body } = await once(d, used, [...messages, fix], tools, onText))
+    ;({ r, body } = await once(d, used, [...messages, fix], tools, onText, o))
   }
   // still writing broken tool calls after two corrections: let another model try
   if (r.status === 400 && isBadToolCall(body.error)) {
     const other = PREFERRED.find((m) => m !== used && (modelsCache?.list ?? []).includes(m) && !why(m, need))
     if (other) {
-      const next = await once(d, other, messages, tools, onText).catch(() => null)
+      const next = await once(d, other, messages, tools, onText, o).catch((e) => { if (e instanceof Cancelled) throw e; return null })
       if (next?.r.ok && next.body.choices?.[0]) { stoodIn = { from: model, why: 'kept writing tool calls that did not work' }; used = other; ({ r, body } = next) }
     }
   }
   if (!r.ok || !body.choices?.[0]) throw new Error(`Groq refused the request (${r.status}): ${body.error?.message ?? 'no reason given'}`)
-  return { message: body.choices[0].message, usage: body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }, model: used, switchedFrom, stoodIn: switchedFrom ? undefined : stoodIn }
+  let message = body.choices[0].message
+  let usage = body.usage ?? { prompt_tokens: 0, completion_tokens: 0 }
+  // The shorter reservation on tool turns can cut a long written answer off mid-sentence.
+  // Ask once for the rest, so the person never sees half an answer.
+  if (body.choices[0].finish_reason === 'length' && !message.tool_calls?.length && message.content) {
+    const more = await once(d, used, [...messages, { role: 'assistant', content: message.content }, { role: 'user', content: 'Your answer was cut off. Continue from exactly where it stopped, without repeating anything.' }], [], onText, { ...o, maxTokens: 900 }).catch((e) => { if (e instanceof Cancelled) throw e; return null })
+    const extra = more?.r.ok ? more.body.choices?.[0]?.message.content : null
+    if (extra) {
+      message = { ...message, content: message.content + extra }
+      usage = { prompt_tokens: usage.prompt_tokens + (more!.body.usage?.prompt_tokens ?? 0), completion_tokens: usage.completion_tokens + (more!.body.usage?.completion_tokens ?? 0) }
+    }
+  }
+  return { message, usage, model: used, switchedFrom, stoodIn: switchedFrom ? undefined : stoodIn }
 }
 
 const isBadToolCall = (e?: { message?: string; code?: string }) => e?.code === 'tool_use_failed' || /tool call validation failed|failed to call a function/i.test(e?.message ?? '')

@@ -37,7 +37,11 @@ export function useApi<T>(path: string | null, every?: number) {
   useEffect(() => {
     if (!every) return
     const t = window.setInterval(() => { if (document.visibilityState === 'visible') load() }, every)
-    return () => window.clearInterval(t)
+    // A hidden tab pauses its timers, so a run that finished while you were away stayed
+    // on "Working" until the next tick. Look again the moment you are back or online.
+    const back = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', back); window.addEventListener('online', back); window.addEventListener('focus', back)
+    return () => { window.clearInterval(t); document.removeEventListener('visibilitychange', back); window.removeEventListener('online', back); window.removeEventListener('focus', back) }
   }, [load, every])
   return { data, error, loading: data === null && error === null, reload: load }
 }
@@ -87,15 +91,29 @@ export const runText = (id: number) => liveText.get(id) ?? ''
 const setText = (id: number, t: string) => { liveText.set(id, t); textSubs.forEach((f) => f(id, t)) }
 
 // One turn, streamed: the reply's words arrive as server-sent events.
+// The server pings every 10s while a turn works, so 60s of silence means the connection is dead.
+const IDLE_MS = 60_000
 async function turn(id: number): Promise<{ status: string; wait?: number }> {
-  const r = await fetch(`/api/runs/${id}/advance?stream=1`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' })
-  if (r.status === 401) { signedOut(); return { status: 'error' } }
-  if (!r.ok || !r.body || !(r.headers.get('content-type') ?? '').includes('event-stream')) return r.json().catch(() => ({ status: 'error' }))
-  const reader = r.body.getReader(), dec = new TextDecoder()
-  let buf = '', text = '', done: { status: string; wait?: number } = { status: 'error' }
+  const ctl = new AbortController()
+  let idle = window.setTimeout(() => ctl.abort(), IDLE_MS)
+  const alive = () => { window.clearTimeout(idle); idle = window.setTimeout(() => ctl.abort(), IDLE_MS) }
+  try {
+    const r = await fetch(`/api/runs/${id}/advance?stream=1`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}', signal: ctl.signal })
+    if (r.status === 401) { signedOut(); return { status: 'signedout' } }
+    if (!r.ok || !r.body || !(r.headers.get('content-type') ?? '').includes('event-stream')) return await r.json().catch(() => ({ status: 'lost' }))
+    return await readTurn(id, r.body, alive)
+  } finally { window.clearTimeout(idle) }
+}
+
+// 'lost' means the stream ended without the server's result (a dropped connection, a proxy
+// timeout, a closed laptop). The turn itself may well have finished: the caller asks the server.
+async function readTurn(id: number, body: ReadableStream<Uint8Array>, alive: () => void): Promise<{ status: string; wait?: number }> {
+  const reader = body.getReader(), dec = new TextDecoder()
+  let buf = '', text = '', done: { status: string; wait?: number } = { status: 'lost' }
   setText(id, '')
   for (;;) {
     const { value, done: end } = await reader.read()
+    alive()
     if (end) break
     buf += dec.decode(value, { stream: true })
     let cut
@@ -112,13 +130,34 @@ async function turn(id: number): Promise<{ status: string; wait?: number }> {
   return done
 }
 
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
+// What the server says the run is doing now (used when a stream breaks mid-turn).
+async function statusOf(id: number): Promise<string> {
+  try { const t = await api<{ runs: { id: number; status: string }[] }>(`/runs/${id}`); return t.runs.find((x) => x.id === id)?.status ?? 'missing' }
+  catch { return 'unknown' }
+}
+
 export function driveRun(id: number) {
   if (drivingRuns.has(id)) return
   drivingRuns.add(id)
   ;(async () => {
     try {
-      for (let i = 0; i < 60; i++) {
-        const r = await turn(id).catch(() => ({ status: 'error', wait: 0 }))
+      let lost = 0
+      for (let i = 0; i < 80; i++) {
+        const r = await turn(id).catch(() => ({ status: 'lost', wait: 0 }))
+        if (r.status === 'signedout') break
+        if (r.status === 'lost' || r.status === 'error') {
+          // The connection broke, but the turn is saved by the server whether or not we heard
+          // back. This used to end the loop for good: the run stayed on "Working" with its
+          // answer already written. Ask what happened, and carry on if it is still going.
+          tickSubs.forEach((f) => f(id, false))
+          const st = await statusOf(id)
+          if (st !== 'running' && st !== 'unknown') break
+          if (++lost > 8) break
+          await sleep(Math.min(2000 * lost, 15_000))
+          continue
+        }
+        lost = 0
         if (r.status !== 'running') break
         tickSubs.forEach((f) => f(id, false))
         // Groq asked us to wait: pause, then carry on
