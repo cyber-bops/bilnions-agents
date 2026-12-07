@@ -11,6 +11,7 @@ import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
 import { EMAIL_RE } from './util'
 import { listModels } from './groq'
+import { DASHBOARD_MODEL_IDS } from './model-registry'
 import { compose } from './compose'
 import { activeGoals, withProgress, usedThisMonth, METRICS, type Goal } from './goals'
 import { verifySvix, handleResendEvent } from './resend-inbound'
@@ -20,7 +21,7 @@ import { catalogue, icmEnabled, selectWorkflow, manifest } from './icm'
 
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
 
-export const MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']
+export const MODELS = DASHBOARD_MODEL_IDS // from the registry, src/model-registry.ts
 export const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
 const KINDS = ['dome', 'bean', 'block', 'capsule', 'clock']
 

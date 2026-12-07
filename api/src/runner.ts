@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { chat, think, listModels, bestOf, Busy, TooBig, Down, type Msg } from './groq'
+import { chat, think, Busy, TooBig, Down, type Msg } from './groq'
 import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
 import { editedExamples } from './learn'
 import { fmtLagos } from './meetings'
@@ -10,9 +10,16 @@ import { Cancelled, abortable, renewLease, watchCancel, cancelRunWork } from './
 import { recoveryConfig } from './recovery'
 import { recordEvent, startToolCall, finishToolCall, heartbeat, currentStatus } from './events'
 import { parseToolArgs } from './tool-args'
+import { metered } from './model-calls'
+import { gateTool, runPolicy, ToolTimeout, TOOL_POLICY } from './tool-registry'
 import { resolveBudget, type RunBudget } from './budget'
 import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
-import { pickModel, routingEnabled } from './model-profiles'
+import { selectModel } from './model-select'
+import { fixedDecision } from './model-registry'
+import { buildRunContext, fitMessages, inputBudget } from './run-context'
+import { claimEffect, UNGUARDED, type Claim } from './effect-guard'
+import { ensureRunTask, syncPlan, closeRunTask, cancelRunTask, noteUnknownOutcome } from './run-task'
+import { writeMemory } from './agent-memory'
 
 // A run is one ask in a conversation. It advances one turn at a time: each
 // turn is one model reply plus the tools it called, saved before the next
@@ -149,10 +156,6 @@ export function compact(msgs: Msg[], hard = false): Msg[] {
   })
 }
 
-async function strongest(d: Deps, fallback: string): Promise<string> {
-  return bestOf(await listModels(d).catch(() => [])) ?? fallback
-}
-
 const PLAN_SYS = (a: AgentRow, toolNames: string[]) => `[[plan]] You are ${a.name}, Zome's ${a.role.toLowerCase()} agent, planning before you act.
 Your tools: ${toolNames.join(', ')}.
 Write a short plan for the task as JSON: {"goal": "...", "done_when": "what finished looks like", "steps": ["...", "..."]}.
@@ -183,6 +186,7 @@ export async function stopRun(d: Deps, ws: string, runId: number): Promise<boole
     await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'stopped', actor: 'human' }, { attempt: Number(r[0].attempt) })
     // work the run started in the background must not keep saving contacts
     await cancelRunWork(d, ws, runId)
+    await cancelRunTask(d, ws, runId, 'stopped_by_person')
   }
   return r.length > 0
 }
@@ -279,6 +283,12 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         await recordEvent(d, ws, runId, 'context_trimmed', { workflow: cctx.workflow, role: cctx.role, omitted: cctx.trimmed }, { turn: run.turns, attempt: run.attempt })
       }
     }
+    // Stage 3: workspace memory and unresolved task state, ranked and bounded, with the reasons recorded.
+    // First turn only (later turns carry it in the saved messages). Adds nothing when there is nothing relevant.
+    if (!run.messages) {
+      const rc = await buildRunContext(d, ws, { kind: a.kind, runId, threadId: Number(run.thread_id), ask: askShort(run.ask), turn: run.turns, attempt: run.attempt })
+      if (rc.text) systemText = `${systemText}\n\n${rc.text}`
+    }
     const msgs: Msg[] = run.messages ?? [
       { role: 'system', content: systemText },
       ...(await history(d, Number(run.thread_id), runId)),
@@ -297,7 +307,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (!run.messages && !plan && !FOLLOW_ON.test(askShort(run.ask).trim())) {
       const [prev] = await d.sql<{ ask: string; answer: string | null }>(`select ask, answer from runs where thread_id = $1 and id < $2 order by id desc limit 1`, [run.thread_id, runId])
       const earlier = prev ? `\n\nEarlier in this conversation they asked: ${askShort(prev.ask).slice(0, 400)}\nAnd you answered: ${(prev.answer ?? '(no answer)').slice(0, 800)}` : ''
-      const p = await think<{ goal?: string; done_when?: string; steps?: string[] }>(d, pickModel('plan', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600)
+      const p = await (async () => { const dec = await selectModel(d, 'planning', a.model); const pm = dec.chosen; return metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'planning', requested: pm, decision: dec }, () => think<{ goal?: string; done_when?: string; steps?: string[] }>(d, pm, PLAN_SYS(a, tools.map((t) => t.spec.function.name)), `Task: ${askShort(run.ask)}${earlier}`, 600), (r) => ({ used: r.model, usage: r.usage })) })()
       tin += p.usage.prompt_tokens; tout += p.usage.completion_tokens
       const steps = (p.data?.steps ?? []).map((x) => String(x).slice(0, 200)).filter(Boolean).slice(0, 8)
       if (steps.length) {
@@ -310,6 +320,8 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (!run.messages && plan) {
       msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
     }
+    // Stage 3: the plan becomes durable task state (steps, dependencies, deadline from the run budget)
+    if (!run.messages && plan) await ensureRunTask(d, ws, runId, plan, budget.max_wall_seconds, run.started_at)
     let toolCallsUsed = Number(run.tool_calls_used) || 0
     const ctx: Ctx = {
       d, ws, kind: a.kind, runId, dailyLimit: a.daily_limit, approvalsMade: Number(run.approvals_made),
@@ -322,14 +334,20 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (run.turns >= budget.max_turns) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
       await heartbeat(d, ws, runId, run.attempt)
-      const sum = await chat(d, a.model, compact(msgs, true), [], onText)
+      const sum = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'summarization', requested: a.model, decision: fixedDecision('summarization', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, compact(msgs, true), [], onText), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, run.attempt, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
     await heartbeat(d, ws, runId, run.attempt)
+    // every model input is checked against the token budget; over budget it goes in its compact form (counts recorded, never content)
+    const fit = (m: Msg[]): Msg[] => {
+      const r = fitMessages(m, inputBudget(d), compact)
+      if (r.trim.trimmed) void recordEvent(d, ws, runId, 'context_trimmed', { reason: 'model_input_over_budget', estimate: r.trim.estimate, limit: r.trim.limit }, { turn: run.turns, attempt: run.attempt }).catch(() => {})
+      return r.msgs
+    }
     // too big for every model: try once more, cut much shorter
-    const rep = await chat(d, a.model, compact(msgs), tools.map((t) => t.spec), onText)
-      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e })
+    const rep = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'acting', requested: a.model, decision: fixedDecision('acting', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, fit(msgs), tools.map((t) => t.spec), onText)
+      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
@@ -369,11 +387,14 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       const args: any = parsed?.ok ? parsed.args : {}
       return { call, args, tool, invalid: parsed && !parsed.ok ? parsed.error : null }
     })
+    const gates = prepared.map((p) => (p.tool ? gateTool(p.call.function.name, tools.map((t) => t.spec.function.name)) : null))
     const outs: string[] = new Array(prepared.length)
     let cancelledNow = false
     const runOne = async (i: number) => {
       const { call, args, tool, invalid } = prepared[i]
       let out: string, ok = true, errorCode: string | null = null
+      let claim: Claim | null = null
+      const needsClaim = (n: string) => !!TOOL_POLICY[n]?.sideEffect && !UNGUARDED.has(n)
       const started = Date.now()
       if (!tool) {
         out = `There is no tool called ${call.function.name}.`
@@ -386,6 +407,12 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, { rejected: true, raw: String(call.function.arguments ?? '').slice(0, 500) })
         if (callRow) await finishToolCall(d, ws, callRow, { text: out, ok, errorCode, durationMs: 0 })
         await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
+      } else if (gates[i] && !gates[i]!.ok) {
+        // enforced in code: unregistered, not allowlisted or forbidden-risk tools never run
+        const g = gates[i] as { ok: false; code: string; error: string }
+        out = `${call.function.name} was not run: ${g.error}`
+        ok = false; errorCode = g.code
+        await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0 }, { turn: run.turns, attempt: run.attempt })
       } else if (cancelledNow || !(await renewLease(d, ws, runId, run.attempt, LOCK_SEC))) {
         // checked between tools and before every tool that could have a side effect
         cancelledNow = true
@@ -395,14 +422,29 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         out = `This run has reached its tool-call budget (${budget.max_tool_calls}). Do not call more tools; summarise what you have and what is left.`
         ok = false; errorCode = 'budget_exceeded'
         await recordEvent(d, ws, runId, 'budget', { kind: 'tool_calls', limit: budget.max_tool_calls, used: toolCallsUsed }, { turn: run.turns, attempt: run.attempt })
+      } else if (needsClaim(call.function.name) && (claim = await claimEffect(d, ws, runId, run.turns, run.attempt, call.function.name, args)).kind !== 'run') {
+        // Stage 3: this exact side effect was already claimed (a retried turn or a duplicate job). It is not run again.
+        const c = claim as Exclude<Claim, { kind: 'run' }>
+        out = c.text; ok = c.kind === 'replay'; errorCode = c.kind === 'replay' ? 'replayed' : 'tool_timeout_unknown_outcome'
+        if (c.kind === 'unknown') await noteUnknownOutcome(d, ws, runId, call.function.name, null)
+        await recordEvent(d, ws, runId, 'tool_end', { tool: call.function.name, ok, error_code: errorCode, duration_ms: 0, duplicate_prevented: true }, { turn: run.turns, attempt: run.attempt })
       } else {
         toolCallsUsed++
-        const callRow = await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, args)
+        const callRow = claim && (claim as Claim).kind === 'run' ? (claim as { callId: number }).callId : await startToolCall(d, ws, runId, run.turns, run.attempt, call.function.name, args)
         await recordEvent(d, ws, runId, 'tool_start', { tool: call.function.name, args }, { turn: run.turns, attempt: run.attempt })
         try {
-          out = await abortable(tool.run(ctx, args), cancel.signal)
+          const pol = TOOL_POLICY[call.function.name]
+          out = await abortable(runPolicy(call.function.name, pol, (sig) => tool.run({ ...ctx, signal: sig }, args), { signal: cancel.signal }), cancel.signal)
         } catch (e) {
           if (e instanceof Cancelled) { cancelledNow = true; out = 'The run was stopped before this finished; nothing more was saved.'; ok = false; errorCode = 'cancelled' }
+          else if (e instanceof ToolTimeout) {
+            const unknown = TOOL_POLICY[call.function.name]?.sideEffect
+            out = unknown
+              ? `${call.function.name} timed out after ${e.ms}ms and its outcome is UNKNOWN. It was not retried. Do not repeat it: check the current state with a read tool first.`
+              : `${call.function.name} timed out after ${e.ms}ms${e.settled ? '' : ' and may still be finishing'}. Try a different approach or tell the user it is incomplete.`
+            ok = false; errorCode = unknown ? 'tool_timeout_unknown_outcome' : 'tool_timeout'
+            if (unknown) await noteUnknownOutcome(d, ws, runId, call.function.name, callRow)
+          }
           else { out = `The tool failed: ${(e as Error).message}`; ok = false; errorCode = 'tool_error' }
         }
         const durationMs = Date.now() - started
@@ -435,6 +477,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
               tokens_in = $4, tokens_out = $5, lock_until = null, heartbeat_at = $6, touched_at = $6
         where workspace_id = $8 and id = $1 and status = 'running' and attempt = $9 returning id`,
       [runId, JSON.stringify(msgs), ctx.approvalsMade, tin, tout, d.now(), ctx.plan ? JSON.stringify(ctx.plan) : null, ws, run.attempt])
+    if (saved.length) await syncPlan(d, ws, runId, ctx.plan ?? null)
     return saved.length ? 'running' : currentStatus(d, ws, runId)
   } catch (e) {
     if (e instanceof Busy || e instanceof Down) {
@@ -457,7 +500,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
               lock_until = null, heartbeat_at = null
         where workspace_id = $6 and id = $1 and status = 'running' and attempt = $7 returning id`,
       [runId, (e as Error).message, tin, tout, d.now(), ws, run.attempt])
-    if (saved.length) await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'failed', error: (e as Error).message }, { turn: run.turns, attempt: run.attempt })
+    if (saved.length) { await recordEvent(d, ws, runId, 'status', { from: 'running', to: 'failed', error: (e as Error).message }, { turn: run.turns, attempt: run.attempt }); await closeRunTask(d, ws, runId, 'failed', (e as Error).message) }
     return saved.length ? 'failed' : currentStatus(d, ws, runId)
   }
 }
@@ -468,7 +511,7 @@ async function finish(d: Deps, ws: string, runId: number, attempt: number, statu
             messages = null, lock_until = null, heartbeat_at = null
       where workspace_id = $7 and id = $1 and status = 'running' and attempt = $8 returning id`,
     [runId, status, answer, tin, tout, d.now(), ws, attempt])
-  if (rows.length) await recordEvent(d, ws, runId, 'status', { from: 'running', to: status }, { attempt })
+  if (rows.length) { await recordEvent(d, ws, runId, 'status', { from: 'running', to: status }, { attempt }); await closeRunTask(d, ws, runId, status) }
   return rows.length > 0
 }
 
@@ -490,7 +533,7 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
       drafts.length ? `Drafts waiting for approval:\n${JSON.stringify(drafts.map((x) => ({ id: Number(x.id), type: x.type, ...x.payload })))}` : 'No drafts.',
       `The agent's answer:\n${answer}`,
     ].filter(Boolean).join('\n\n')
-    const r = await think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, pickModel('review', await strongest(d, a.model), { enabled: routingEnabled(d.env) }).model, REVIEW_SYS, brief, 1800)
+    const r = await (async () => { const dec = await selectModel(d, 'reviewing', a.model); const rm = dec.chosen; return metered(d, { ws, runId, turn: null, attempt, task: 'reviewing', requested: rm, decision: dec }, () => think<{ verdict?: string; notes?: string[]; answer?: string; drafts?: { id: number; subject?: string; body?: string; text?: string }[] }>(d, rm, REVIEW_SYS, brief, 1800), (x) => ({ used: x.model, usage: x.usage })) })()
     tin += r.usage.prompt_tokens; tout += r.usage.completion_tokens
     if (r.data) {
       let fixed = 0
@@ -514,6 +557,8 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
   if (ctx.plan) await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(ctx.plan), ws, attempt])
   const closed = await finish(d, ws, runId, attempt, waiting ? 'waiting' : 'done', answer, tin, tout)
   if (!closed) return currentStatus(d, ws, runId)
+  // Stage 3: a factual record of what ran (runtime-written, unverified, expires on its own); never the model's claims
+  await writeMemory(d, { workspace: ws, category: 'execution_history', key: `run:${runId}`, content: `Run ${runId} (${a.kind}) ended ${waiting ? 'waiting for approval' : 'done'}: ${((ctx.ask ?? '').split('\n')[0] ?? '').slice(0, 160)}`, sourceType: 'system', runId, confidence: 0.5 }).catch((e) => console.error('history memory failed', (e as Error).message))
   // Approvals switched off: the drafts may go out as soon as the agent finishes,
   // but only when the setting is exactly false (a missing or odd value keeps the
   // gate closed). External email also needs AUTO_SEND_ENABLED on the server

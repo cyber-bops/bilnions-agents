@@ -382,3 +382,56 @@ Safe fetcher for every model- or record-supplied URL, strict tool arguments, evi
 website, fail-closed auto-approval. No migration. See `docs/STAGE0_SECURITY_HOTFIX.md` and
 `docs/SECURITY_SSRF.md`. 129 DB-free tests passed locally under a vitest-API shim; the DB-backed tests
 were written but not run (no PostgreSQL in the authoring sandbox).
+
+## Platform intelligence upgrade — Stage 1 (tool registry)
+
+Status: **Implemented. Locally tested only in the authoring sandbox (pure logic, vitest shim). Not yet verified on the maintainer machine.**
+
+- Phase C evidence unchanged (345 passed / 2 skipped, migration 0013 applied, Worker 1f317265). **Production queue execution has not been verified end-to-end.**
+- `api/src/tool-registry.ts`: policy (risk, side effect, approval gate, timeout, retry) for all 28 tools; `gateTool` refuses unregistered, non-allowlisted, financial and administrative tools.
+- Timeout/retry safety: a timeout does not prove work stopped. Each attempt gets an AbortSignal that is aborted at the deadline; a short grace period reports whether it settled; late results are discarded. Side-effect tools get one attempt and a timeout is reported as UNKNOWN outcome (error code `tool_timeout_unknown_outcome`, model told to check state, not repeat). Read tools are retried once only if the first attempt is confirmed stopped, so two attempts never overlap. Most existing tools ignore the signal, so in practice a hung read is not retried. Outer cancellation stops retries.
+- `runner.ts`: gate evaluated once per call before execution; tools run through `runPolicy` with a derived `signal`.
+- Known limit: tools that ignore `ctx.signal` may keep running after a timeout (result discarded). Making them honour it is follow-up work.
+- Not done: Stages 2–9.
+
+## Platform intelligence upgrade — Stage 2 (model gateway)
+
+Status: **Implemented. Locally tested in the authoring sandbox only for pure logic (vitest shim). Not yet verified on the maintainer machine.** Stage 1 was reported verified by the maintainer (vitest passing).
+
+- `api/src/model-registry.ts`: the single registry (capabilities, tier, known prices, preference order), `routeModel` (task needs, availability, budget, cost/quality policy, escalation; returns an auditable decision and never throws), cost estimation, and the provider-independent `ModelRequest/ModelResult/Provider` types. Unknown prices are `null`, never guessed, and a budget cap rejects a model whose price is unknown.
+- Duplicate model lists removed: `groq.ts` PREFERRED, `api.ts` MODELS, `learn.ts` default and `model-profiles.ts` PROFILES now read the registry. Measured quality still lives in `model-profiles.ts`; every profile remains `unmeasured`.
+- Migration `0014_model_calls.sql` (additive, idempotent, rollback noted). `api/src/model-calls.ts` records each model call (tokens, estimated cost, latency, outcome, stand-in) and `costForRun` reports per-run cost. `runner.ts` meters the acting, summarisation, planning and review calls. A failure to record is logged and never fails a run.
+- `api/src/benchmark.ts`: deterministic scorer over any `Provider`, tested with mock providers. **No live benchmark has been run; live results are pending** (needs GROQ_API_KEY; the existing `scripts/benchmark-models.mjs` remains the live harness).
+- Behaviour unchanged by design: model selection in the runner is still governed by `pickModel` and the agent's own model; `routeModel` is available and tested but is not yet driving live selection. Fallback/stand-in handling remains in `groq.ts` (already tested by existing tests).
+- Known limits: `groq.ts` is the Groq adapter but does not yet implement `Provider`; `decision` is not yet populated by the runner; `model_calls` is not yet covered by retention settings; tool-call-level streaming usage is as reported by Groq.
+
+## Stage 2 integration (follow-up)
+
+Status: **Implemented and verified on the maintainer machine.** The maintainer subsequently ran the complete test suite successfully.
+
+- Runner selection: `api/src/model-select.ts` (`selectModel`) replaces `pickModel` and the old `strongest()`. Order: benchmark-approved profile (only with ICM_MODEL_ROUTING; none approved today) → `routeModel` over the models the account offers, skipping any set aside (busy/failing) → best model on the account → the agent's own model. `pickModel` was removed; `approvedFor` and `routingEnabled` remain. The agent's configured model still drives acting and summarisation (recorded as a `pinned` decision), so agent behaviour is unchanged.
+- `groqProvider(d)` in `groq.ts` implements the shared `Provider`, with the same stand-in and rate-limit handling; Busy/TooBig/Down/missing key/404/empty reply return explicit `errorCode`s, and unexpected errors still throw.
+- Every metered call (planning, acting, summarisation, review) stores its full decision in `model_calls.decision`.
+- Retention: migration `0015_model_calls_retention.sql` adds `expires_at` (default 30 days) and `retention_settings.model_calls_days`; `retention.ts` prunes `model_calls` in bounded batches. As with other tables, changing `model_calls_days` does not yet drive `expires_at` (column default is authoritative; same as existing tables).
+- Tests: `api/test/model-integration.test.ts` (DB). Typechecks: runner.ts, groq.ts, model-select.ts, model-calls.ts, retention.ts, benchmark.ts pass strict `tsc` in the authoring sandbox with only missing-external-module errors filtered (zero errors reported).
+- Not done / limits: `MODEL_ROUTING_POLICY=cost` is untested against a live account; the live benchmark is still pending; `routeModel` selects among models but does not itself retry; reviewing/planning use a fixed token estimate (2500) when checking which models are set aside.
+
+### Stage 2 integration — test correction (after maintainer run: 10/12 passed)
+
+Both failures were test-fixture errors, not gate or adapter bugs. (1) An approved profile is honoured only if the account offers the model; the fake account did not list qwen, so the gate correctly refused it. The fixture now lists it and additional cases prove the gate (flag off, model not offered, other roles). (2) `fakeNet` is scripted and an empty script returns 400; the test supplied no turns. It now scripts turns and the benchmark scorer is asserted end-to-end against the real adapter. One genuine adapter fix: 401/403 now map to `unavailable` instead of `invalid_response`. Status: implemented and verified; the maintainer subsequently reported that the complete test suite passed.
+
+## Stage 3 — context, memory, orchestration (integrated)
+
+Status: **Implemented, integrated and locally verified by the maintainer.** Verification: strict TypeScript check passed; Stage 3 unit tests passed (31/31); Stage 3 database tests passed (18/18); the maintainer also reported that the complete `npm test` suite passed. Production migration 0016 and Worker deployment have not been performed.
+
+Architecture decisions
+- The runner stays model-driven (one turn per call, state in `runs.messages`). Task state *mirrors* that loop instead of replacing it: the plan becomes a task with sequential dependent steps, `update_plan` progress is synced, Stop/fail/stale-run cancel it, a deadline comes from the run's wall-clock budget, and completion writes a structured summary. The handler-driven executor `runTask` (same state machine, in-memory and SQL stores) is kept for background jobs and is what Stage 4 discovery will use.
+- Duplicate side effects are blocked by a *claim*, not by hoping the model does not repeat itself. Before a side-effect tool runs, a `tool_calls` row with a deterministic idempotency key (run, turn, tool, canonical args) is inserted under a unique index. A retried turn or duplicate job that hits the same key does not run the tool: a finished success is replayed, a known failure may be taken over by exactly one retrier, and an unfinished or unknown claim is reported to the model as UNKNOWN, recorded as a run fact, and ends the task as `needs_review`. `update_plan` is exempt (it only changes in-memory run state).
+- Context: the agent's system prompt is unchanged. On the first turn `run-context.ts` adds one bounded block (workspace memory ranked by relevance, plus the previous run's unresolved task state) via `context.ts`, records `context_loaded` / `context_trimmed` events containing ids and reasons only, and wraps external-source items as untrusted. Every acting input is checked against `CONTEXT_INPUT_TOKENS` (default 6500); over budget it uses the existing hard compaction and records counts.
+- Memory: `agent_memory` is separate from legacy `memories` (which keeps working). The `remember` tool now also writes structured memory, always as model-sourced, unverified. Verification needs a named `human:`, `system:` or `tool:` verifier (code and DB CHECK); a model-sourced claim needs `human:`. No runner, tool or API file calls `verifyMemory` (a test enforces this). Runs record a runtime-written `execution_history` memory.
+- Workspace isolation: every query is workspace-scoped; composite foreign keys tie `task_state`, `task_steps` and `run_facts` to their run and task workspace; memory writes check run and task ownership inside the insert.
+- Everything new fails open (try/catch with a log) so a missing table never fails a run.
+
+Behaviour changes to be aware of: an extra context block appears only when memories or unresolved task state exist; an input estimated over 6500 tokens is compacted before the call instead of after a TooBig error; side-effect tool calls now insert their `tool_calls` row at claim time with a key; identical side-effect calls in the same turn are deduplicated.
+
+Known limits: a replayed `draft_*` call does not re-increment the in-memory `approvalsMade` counter; memory conflict detection is per key, and the `remember` key is a slug of the first words, so paraphrases of one fact do not conflict; `queue.ts` itself is unchanged (recovery is called from `processQueue` in `schedule.ts`, duplicate protection is the claim plus the existing run lock); `verifyMemory` has no HTTP endpoint (a reviewed workflow must add one); no heartbeat renewal for long handler steps.

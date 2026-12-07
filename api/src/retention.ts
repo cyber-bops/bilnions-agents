@@ -8,7 +8,7 @@ import type { Deps } from './env'
 // Contacts, messages, approvals and runs are not deleted here. They are the
 // canonical business record; their retention is a separate policy decision.
 
-const TABLES = ['run_events', 'tool_calls', 'discovery_candidates', 'discovery_jobs', 'contact_evidence'] as const
+const TABLES = ['run_events', 'tool_calls', 'discovery_candidates', 'discovery_jobs', 'contact_evidence', 'model_calls'] as const
 export type RetentionTable = (typeof TABLES)[number]
 
 export async function ensureRetentionSettings(d: Deps, ws: string): Promise<void> {

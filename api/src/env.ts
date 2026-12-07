@@ -12,6 +12,9 @@ export type Env = {
   RUN_STALE_SECONDS?: string
   RUN_ABANDON_SECONDS?: string
   RUN_MAX_WALL_SECONDS?: string
+  // Stage 3: token budget for the extra (memory/task) context, and for one model input. Defaults 1200 and 6500.
+  CONTEXT_EXTRA_TOKENS?: string
+  CONTEXT_INPUT_TOKENS?: string
   // signing secret of the Resend webhook that delivers replies (whsec_…)
   RESEND_WEBHOOK_SECRET?: string
   // a Full access Resend key, used only to read received replies (a Sending
@@ -30,6 +33,8 @@ export type Env = {
   ICM_ENABLED?: string
   // ICM: route plan/act/review by measured model profiles. Off by default.
   ICM_MODEL_ROUTING?: string
+  // Model routing policy: 'quality' (default, most preferred acceptable model) or 'cost' (cheapest acceptable by known price).
+  MODEL_ROUTING_POLICY?: string
   APP_URL?: string
   WEBSITE_URL?: string         // the website in every email's footer
   SOCIAL_LINKEDIN?: string

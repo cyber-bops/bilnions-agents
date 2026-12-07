@@ -43,6 +43,7 @@ npm run db:down
 |---|---|---|
 | `ICM_ENABLED` | off | Load the selected workflow's declared context into a run. |
 | `ICM_MODEL_ROUTING` | off | Allow plan/review to use a benchmark-approved model. No role is approved yet. |
+| `MODEL_ROUTING_POLICY` | `quality` | `quality` picks the most preferred acceptable model; `cost` picks the cheapest acceptable by known price. Plan and review never go to a light model under either. Every call's decision is stored in `model_calls.decision`. |
 | `EMAIL_VERIFY_API_KEY` | unset | Enables mailbox verification. Without it, email stops at `domain_verified`. |
 | `DISCOVERY_MIN_INTERVAL_MS` | 1000 | Minimum gap in ms between Overpass requests within one discovery call. |
 | `OVERPASS_URL` | unset | An Overpass mirror tried before the built-in list, for provider outages. |
