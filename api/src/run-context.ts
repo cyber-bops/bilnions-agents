@@ -8,7 +8,7 @@ import { recordEvent } from './events'
 
 const num = (raw: string | undefined, fb: number, min: number, max: number) => { const n = Number(raw); return raw && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fb }
 export const extraBudget = (d: Deps): Budget => ({ ...DEFAULT_BUDGET, totalTokens: num(d.env.CONTEXT_EXTRA_TOKENS, 1200, 200, 20000), reserveTokens: 0, maxItemTokens: 250, shares: { task_state: 0.3, memories: 0.7 } })
-export const inputBudget = (d: Deps): number => num(d.env.CONTEXT_INPUT_TOKENS, 6500, 2000, 100000)
+export const inputBudget = (d: Deps): number => num(d.env.CONTEXT_INPUT_TOKENS, 5000, 2000, 100000)
 
 export type RunContext = { text: string; assembled: Assembled | null }
 

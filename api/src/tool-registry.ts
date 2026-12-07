@@ -24,9 +24,12 @@ const DRAFT = (): ToolPolicy => ({ risk: 'external_communication', sideEffect: t
 export const TOOL_POLICY: Readonly<Record<string, ToolPolicy>> = {
   search_places: READ(30_000), search_web: READ(), search_socials: READ(), find_email: READ(), read_website: READ(30_000),
   list_contacts: READ(10_000), list_meetings: READ(10_000), read_messages: READ(10_000), read_skill: READ(5_000), read_workflow: READ(5_000),
-  check_discovery: READ(10_000), zome_businesses: READ(), zome_overview: READ(), zome_money: READ(), zome_money_checks: READ(),
+  // a discovery step asks OpenStreetMap, which can take 25s a query: these were cut off at 10-15s, so the
+  // job ran on in the background while the model was told it had timed out, and the scout found "nothing".
+  // Never retried: it advances stored work, and the job's own lease already prevents a double run.
+  check_discovery: { ...READ(60_000), retryable: false }, zome_businesses: READ(), zome_overview: READ(), zome_money: READ(), zome_money_checks: READ(),
   save_contact: WRITE(), verify_contact: WRITE(30_000), add_meeting: WRITE(), update_meeting: WRITE(), save_prep: WRITE(),
-  update_plan: WRITE(5_000), remember: WRITE(5_000), note: WRITE(5_000), start_discovery: WRITE(15_000),
+  update_plan: WRITE(5_000), remember: WRITE(5_000), note: WRITE(5_000), start_discovery: WRITE(60_000),
   draft_email: DRAFT(), draft_team_email: DRAFT(), draft_post: DRAFT(), draft_meeting_email: DRAFT(),
 }
 

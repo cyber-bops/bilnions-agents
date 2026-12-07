@@ -398,11 +398,24 @@ const draftPost: Tool = {
 // Reads a business's own website for a public email address.
 const EMAIL_IN_TEXT = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
 // A site's pages, all at once (each gives up after 6 seconds); in the order asked, missing ones left out.
+// A scout often reads a site with read_website and then asks find_email for the same
+// site: two rounds of the same five page loads. Pages read in the last ten minutes are
+// reused (kept in this Worker's memory; a miss only means fetching again). A page that
+// did not load is remembered for a minute so a dead site is not retried by every tool.
+const PAGE_TTL_MS = 10 * 60_000, FAIL_TTL_MS = 60_000, PAGE_CACHE_MAX = 60
+const pageCache = new Map<string, { at: number; html: string | null }>()
+export const clearPageCache = () => pageCache.clear()
 async function pagesOf(c: Ctx, base: URL, paths: string[]): Promise<{ path: string; html: string }[]> {
   const got = await Promise.all(paths.map(async (path) => {
+    const url = new URL(path, base).toString(), now = Date.now()
+    const hit = pageCache.get(url)
+    if (hit && now - hit.at < (hit.html === null ? FAIL_TTL_MS : PAGE_TTL_MS)) return hit.html === null ? null : { path, html: hit.html }
     // every fetch goes through the safe fetcher: no private networks, bounded redirects, size and time
-    const r = await safeFetch(c.d, new URL(path, base).toString(), { timeoutMs: 6000, accept: ['text/html', 'application/xhtml+xml'] })
-    return r.ok ? { path, html: r.body.slice(0, 400_000) } : null // that page did not load
+    const r = await safeFetch(c.d, url, { timeoutMs: 6000, accept: ['text/html', 'application/xhtml+xml'] })
+    const html = r.ok ? r.body.slice(0, 400_000) : null // null: that page did not load
+    if (pageCache.size >= PAGE_CACHE_MAX) pageCache.delete(pageCache.keys().next().value!)
+    pageCache.set(url, { at: now, html })
+    return html === null ? null : { path, html }
   }))
   return got.filter((x): x is { path: string; html: string } => !!x)
 }
@@ -755,6 +768,19 @@ const note: Tool = {
 // Deterministic discovery: a job persists every raw result before the next
 // query, so an interrupted search resumes without losing work. The tool returns
 // a plain report; the model does not choose what was found.
+// One discovery tool call used to advance two queries and return, so a sweep of an area
+// took one whole model turn (thousands of tokens and often a minute of rate-limit wait)
+// per two queries. It now keeps going while there is more to do, for a bounded time.
+async function advanceSome(c: Ctx, jobId: number): Promise<discovery.AdvanceResult> {
+  const t0 = Date.now()
+  let r = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+  for (let i = 0; i < 4 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < 15_000; i++) {
+    const more = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+    r = { ...more, queries: r.queries + more.queries }
+  }
+  return r
+}
+
 const startDiscovery: Tool = {
   spec: fn('start_discovery', 'Start a deterministic, resumable search for real health businesses in an area. Every result is saved with its source and deduplicated. It never sends anything.', {
     objective: str('What to find, in plain words'),
@@ -771,7 +797,7 @@ const startDiscovery: Tool = {
       kind: c.kind, objective: String(a.objective ?? `Find health businesses in ${area}`), area,
       categories: a.categories, max_total: a.max_total, grid: !!a.grid, run_id: c.runId,
     })
-    const r = await discovery.advanceJob(c.d, c.ws, job.id, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+    const r = await advanceSome(c, job.id)
     await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: job.id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
     const { ranked } = await discovery.rankJob(c.d, c.ws, job.id)
     const top = ranked.slice(0, 8).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''}${x.email ? `, ${x.email}` : x.phone ? `, ${x.phone}` : ', no contact route yet'}`)
@@ -791,7 +817,7 @@ const checkDiscovery: Tool = {
       if (!row) return 'There is no discovery job for this run. Start one with start_discovery.'
       id = Number(row.id)
     }
-    const r = await discovery.advanceJob(c.d, c.ws, id, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+    const r = await advanceSome(c, id)
     await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
     const { ranked, excluded } = await discovery.rankJob(c.d, c.ws, id)
     const top = ranked.slice(0, 10).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''} — ${x.reasons.slice(0, 2).join('; ')}`)

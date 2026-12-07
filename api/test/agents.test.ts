@@ -1341,7 +1341,8 @@ describe('the two failures from 5 Dec', () => {
     expect(await advance(d, 'zome', id)).toBe('running') // paused, not failed
     const [run] = await sql<any>('select status, lock_until from runs where id = $1', [id])
     expect(run.status).toBe('running')
-    expect(new Date(run.lock_until).getTime()).toBeGreaterThan(Date.now())
+    // the test's clock is fixed (makeDeps), so compare with it, not with the real time
+    expect(new Date(run.lock_until).getTime()).toBeGreaterThan(d.now().getTime())
   })
 })
 
@@ -1576,7 +1577,7 @@ describe('a busy Groq', () => {
   it('shortens older tool results so each request stays small', () => {
     const long = 'x'.repeat(2000)
     const out = compact([{ role: 'system', content: 's' }, { role: 'tool', tool_call_id: 'a', content: long }, { role: 'tool', tool_call_id: 'b', content: long }, { role: 'tool', tool_call_id: 'c', content: long }])
-    expect(out.map((m: any) => m.content.length)).toEqual([1, 500 + '\n[shortened; you already read this]'.length, 2000, 2000])
+    expect(out.map((m: any) => m.content.length)).toEqual([1, 400 + '\n[shortened; you already read this]'.length, 2000, 2000])
   })
 
   it('asks for plans in plain English, not tool calls', async () => {

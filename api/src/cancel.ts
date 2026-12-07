@@ -50,13 +50,22 @@ export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 
 // Polls the run while a turn is in flight and aborts `ctl` as soon as the turn
 // stops being active. Returns a function that ends the watch.
-export function watchCancel(d: Deps, ws: string, runId: number, attempt: number, ctl: AbortController, everyMs = 2000): () => void {
-  let busy = false, done = false
+//
+// With `lease`, the same poll also keeps the turn's lock alive (at most every
+// `lease.everyMs`). Without it, a turn longer than the lock (a slow model call
+// and a batch of slow tools can pass 90s) lost its lock to the cron, which then
+// started a second turn; the first turn's answer was thrown away when it tried
+// to save, after its tokens were already spent.
+export function watchCancel(d: Deps, ws: string, runId: number, attempt: number, ctl: AbortController, everyMs = 2000, lease?: { lockSec: number; everyMs: number }): () => void {
+  let busy = false, done = false, renewedAt = Date.now()
   const t = setInterval(async () => {
     if (busy || done) return
     busy = true
     try {
-      if (!(await isActive(d, ws, runId, attempt))) { ctl.abort(); done = true; clearInterval(t) }
+      const renew = lease && Date.now() - renewedAt >= lease.everyMs
+      const active = renew ? await renewLease(d, ws, runId, attempt, lease!.lockSec) : await isActive(d, ws, runId, attempt)
+      if (renew) renewedAt = Date.now()
+      if (!active) { ctl.abort(); done = true; clearInterval(t) }
     } catch (e) { console.error('cancel watch failed', e) } finally { busy = false }
   }, everyMs)
   return () => { done = true; clearInterval(t) }

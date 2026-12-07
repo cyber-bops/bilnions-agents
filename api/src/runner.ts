@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { chat, think, Busy, TooBig, Down, type Msg } from './groq'
+import { chat, think, Busy, TooBig, Down, REPLY_TOKENS, type Msg } from './groq'
 import { TOOLS, notConnected, untrusted, type Ctx, type Plan } from './tools'
 import { editedExamples } from './learn'
 import { fmtLagos } from './meetings'
@@ -28,7 +28,10 @@ import { writeMemory } from './agent-memory'
 
 export const MAX_TURNS = 20
 const LOCK_SEC = 90
-const HISTORY_RUNS = 6
+// Every earlier run in the conversation is re-sent on every turn of this one, so each
+// one costs its tokens again on each turn. Three is enough to follow a conversation.
+const HISTORY_RUNS = 3
+const HISTORY_ANSWER_CHARS = 700
 
 type AgentRow = { kind: string; name: string; role: string; about: string; model: string; instructions: string; daily_limit: number; approvals: boolean; monthly_budget: number }
 const AGENT = `select kind, name, role, about, model, instructions, daily_limit, approvals, monthly_budget from agents where workspace_id = $1 and kind = $2`
@@ -36,7 +39,7 @@ const AGENT = `select kind, name, role, about, model, instructions, daily_limit,
 async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
   const [w] = await d.sql<{ brief: string }>(`select brief from workspaces where id = $1`, [ws])
   const skills = await d.sql<{ name: string; instructions: string }>(`select name, instructions from skills where workspace_id = $1 and (kind is null or kind = $2) and instructions <> '' order by id`, [ws, a.kind])
-  const mem = await d.sql<{ text: string }>(`select text from memories where workspace_id = $1 and (kind is null or kind = $2) order by created_at desc limit 60`, [ws, a.kind])
+  const mem = await d.sql<{ text: string }>(`select text from memories where workspace_id = $1 and (kind is null or kind = $2) order by created_at desc limit 20`, [ws, a.kind])
   const goals = await activeGoals(d, ws, a.kind)
   return [
     `You are ${a.name}, Zome's ${a.role.toLowerCase()} agent. ${a.about}`,
@@ -48,7 +51,10 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     'When the person tells you a lasting preference or decision, or you learn something that will matter in later runs, use the remember tool.',
     "Do not offer to do something you can do: do it. Drafts wait for the person's approval anyway, so never end with \"let me know if you'd like me to draft…\" when you could draft it now. If you are asked to email or recommend something to the team and you have draft_team_email, use it.",
     'Work fast: when you need several lookups that do not depend on each other (searching three neighbourhoods, reading five websites), ask for them all in one turn; they run at the same time.',
-    'How to work: follow your plan and mark each step with update_plan as you go. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
+    // Each turn re-sends the whole conversation, so a turn that only ticks a plan step costs as much as one that does work.
+    'How to work: follow your plan. Call update_plan in the same turn as your next real tool call, never on its own, and mark several steps at once. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
+    // The scouting rules: spend turns on results, and stop when there are enough.
+    'When you are finding businesses: use start_discovery for a whole area (it saves and ranks them in one step) instead of many searches. Read the websites of the best few, not all of them. Save each good business with save_contact as soon as you have its email or phone, not at the end. Stop when you have what the person asked for, or about 10 solid leads, and report what you found. Never repeat a search or a website read you have already done.',
     [
       'How to write your answer: the person is running a business, not reading code. Write like a sharp colleague giving an update.',
       '- Start with one plain sentence saying what you found or did.',
@@ -63,7 +69,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     // skills load on demand: each request carries a line per skill, and the agent
     // reads the whole skill with read_skill when it gets to that kind of work
     skills.length ? `Your skills (read the whole skill with read_skill before the work it covers, e.g. before writing any email or post, or before prospecting; then follow it):\n${skills.map((s) => `- ${s.name}: ${skillGist(s.instructions)}`).join('\n')}` : '',
-    mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text}`).join('\n')}` : '',
+    mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text.slice(0, 220)}`).join('\n')}` : '',
     await editedExamples(d, ws, a.kind),
     goals.length ? `Goals you are working towards (keep them in mind and say how your work moves them):\n${goals.map((g) => `- ${g.kind ? '' : 'Company: '}${goalLine(g)}`).join('\n')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -98,13 +104,16 @@ async function history(d: Deps, threadId: number, before: number): Promise<Msg[]
   const prior = await d.sql<{ id: number; ask: string; answer: string | null; error: string | null }>(
     `select id, ask, answer, error from runs where thread_id = $1 and id < $2 order by id desc limit $3`, [threadId, before, HISTORY_RUNS])
   const out: Msg[] = []
+  if (!prior.length) return out
+  // one query for every earlier run, not one each (each query is a network round trip)
+  const all = await d.sql<{ run_id: number; text: string }>(`select run_id, text from steps where run_id = any($1::bigint[]) and state <> 'waiting' order by id`, [prior.map((r) => r.id)])
+  const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t)
   for (const r of prior.reverse()) {
-    const steps = await d.sql<{ text: string }>(`select text from steps where run_id = $1 and state <> 'waiting' order by id`, [r.id])
     // what was done goes in a separate note, so the model does not copy it into its answers
-    const done = steps.map((s) => s.text).filter((t) => !/^Plan step |^Checked the work|^Groq is busy/.test(t))
-    out.push({ role: 'user', content: askShort(r.ask) })
-    if (done.length) out.push({ role: 'system', content: `Background for you, never to be repeated to the person: to answer the message above you took these actions: ${done.join('; ')}.` })
-    out.push({ role: 'assistant', content: r.answer || (r.error ? `That run failed: ${r.error}` : '(no answer)') })
+    const done = all.filter((x) => Number(x.run_id) === Number(r.id)).map((x) => x.text).filter((t) => !/^Plan step |^Checked the work|^Groq is busy|^The models are/.test(t))
+    out.push({ role: 'user', content: cut(askShort(r.ask), 500) })
+    if (done.length) out.push({ role: 'system', content: cut(`Background for you, never to be repeated to the person: to answer the message above you took these actions: ${done.join('; ')}.`, 400) })
+    out.push({ role: 'assistant', content: cut(r.answer || (r.error ? `That run failed: ${r.error}` : '(no answer)'), HISTORY_ANSWER_CHARS) })
   }
   return out
 }
@@ -150,7 +159,9 @@ export function compact(msgs: Msg[], hard = false): Msg[] {
   return msgs.map((m, i) => {
     // the instructions: each skill cut to its opening lines
     if (hard && i === 0 && m.role === 'system') return { ...m, content: m.content.split('\n\n').map((part) => (part.startsWith('Skill "') ? cut(part, 450) : part)).join('\n\n') }
-    if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 1800 : 3500) : (hard ? 250 : 500)) }
+    if (m.role === 'tool') return { ...m, content: cut(m.content, keep.has(i) ? (hard ? 1500 : 2800) : (hard ? 200 : 400)) }
+    // the model's own narration from earlier turns: it has already done what it said, the tool calls stay
+    if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 400 && i < msgs.length - 1 && m.tool_calls?.length) return { ...m, content: `${m.content.slice(0, 400)}…` } as Msg
     if (hard && i > 0 && i < msgs.length - 1 && (m.role === 'user' || m.role === 'assistant' || m.role === 'system') && typeof m.content === 'string') return { ...m, content: cut(m.content, 700) } as Msg
     return m
   })
@@ -197,7 +208,7 @@ export async function stopRun(d: Deps, ws: string, runId: number): Promise<boole
 // and only while that memory is there. A few more turns are allowed.
 export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boolean> {
   const r = await d.sql<{ attempt: number }>(
-    `update runs r set status = 'running', error = null, finished_at = null, lock_until = null, heartbeat_at = null,
+    `update runs r set status = 'running', error = null, answer = null, finished_at = null, lock_until = null, heartbeat_at = null,
             touched_at = $3, turns = least(turns, ${MAX_TURNS - 6}), attempt = attempt + 1
       where workspace_id = $1 and id = $2 and status in ('failed', 'stopped') and messages is not null
         and not exists (select 1 from runs n where n.thread_id = r.thread_id and n.id > r.id)
@@ -231,7 +242,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
   if (!run) return currentStatus(d, ws, runId)
   // aborts when this turn stops being active (Stop pressed, run failed, or a newer Worker took it)
   const cancel = new AbortController()
-  turn.stop = watchCancel(d, ws, runId, run.attempt, cancel)
+  turn.stop = watchCancel(d, ws, runId, run.attempt, cancel, 2000, { lockSec: LOCK_SEC, everyMs: 20_000 })
 
   // Every write that belongs to this turn carries the attempt. A Worker that
   // lost its claim can still finish its HTTP request, but it cannot append a
@@ -269,7 +280,9 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       return await stopForBudget('tokens', `This run reached its token limit (${budget.max_tokens.toLocaleString()} tokens). The work done so far is saved.`)
     }
     let plan = run.plan
-    let systemText = await system(d, ws, a)
+    // built once, on the first turn: later turns carry it in the saved messages, and
+    // building it costs five database round trips that were being thrown away every turn
+    let systemText = run.messages ? '' : await system(d, ws, a)
     // ICM: only when the flag is on and the run names a workflow. The selected
     // workflow's declared context is added once, before the first turn. Its
     // mandatory files are never truncated; overflow fails the run explicitly.
@@ -334,7 +347,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (run.turns >= budget.max_turns) {
       msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
       await heartbeat(d, ws, runId, run.attempt)
-      const sum = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'summarization', requested: a.model, decision: fixedDecision('summarization', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, compact(msgs, true), [], onText), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
+      const sum = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'summarization', requested: a.model, decision: fixedDecision('summarization', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, compact(msgs, true), [], onText, { signal: cancel.signal, maxTokens: REPLY_TOKENS.answer }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens
       return await wrapUp(d, ws, runId, run.attempt, a, ctx, msgs, sum.message.content ?? 'Ran out of turns.', tin, tout, step)
     }
@@ -346,8 +359,8 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       return r.msgs
     }
     // too big for every model: try once more, cut much shorter
-    const rep = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'acting', requested: a.model, decision: fixedDecision('acting', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, fit(msgs), tools.map((t) => t.spec), onText)
-      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText); throw e }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
+    const rep = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'acting', requested: a.model, decision: fixedDecision('acting', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, fit(msgs), tools.map((t) => t.spec), onText, { signal: cancel.signal })
+      .catch((e) => { if (e instanceof TooBig) return chat(d, a.model, compact(msgs, true), tools.map((t) => t.spec), onText, { signal: cancel.signal }); throw e }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
     tin += rep.usage.prompt_tokens; tout += rep.usage.completion_tokens
     // the chosen model is gone from Groq: keep the one that worked, and say so
     if (rep.switchedFrom) {
@@ -480,6 +493,8 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (saved.length) await syncPlan(d, ws, runId, ctx.plan ?? null)
     return saved.length ? 'running' : currentStatus(d, ws, runId)
   } catch (e) {
+    // Stop pressed, or a newer Worker took the run: this turn writes nothing more
+    if (e instanceof Cancelled) return currentStatus(d, ws, runId)
     if (e instanceof Busy || e instanceof Down) {
       // a pause: keep what was done, try again after the wait (browser or cron).
       // Down: every ready model is failing right now, so give them a minute.
@@ -518,9 +533,16 @@ async function finish(d: Deps, ws: string, runId: number, attempt: number, statu
 // The end of a run: check the work (drafts and answer) with a second pair of
 // eyes, fix what is wrong before the person sees it, then close the run.
 async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: AgentRow, ctx: Ctx, msgs: Msg[], answer: string, tin: number, tout: number, step: (icon: string, text: string, state?: string) => Promise<unknown>): Promise<string> {
+  // Save the answer the moment it exists. The checking step below is a second model
+  // call that can be slow, rate-limited or fail; if the person stops the run, or the
+  // connection drops, while it works, the answer is already on the run and shows up.
+  await d.sql(`update runs set answer = $2 where workspace_id = $3 and id = $1 and attempt = $4 and status = 'running'`, [runId, answer, ws, attempt]).catch((e) => console.error('answer not saved early', (e as Error).message))
   const drafts = await d.sql<{ id: number; type: string; payload: any }>(`select id, type, payload from approvals where workspace_id = $1 and run_id = $2 and status = 'pending' order by id`, [ws, runId])
-  const worth = drafts.length > 0 || (ctx.plan?.steps.length ?? 0) > 1
-  if (worth && d.env.GROQ_API_KEY) {
+  // The check is a whole extra model call (several thousand tokens). It is for work that
+  // leaves the building: drafts a person will send. A plain answer is not re-read by a
+  // second model unless REVIEW_ALL is on.
+  const worth = drafts.length > 0 || (d.env.REVIEW_ALL === '1' && (ctx.plan?.steps.length ?? 0) > 1)
+  if (worth && d.env.GROQ_API_KEY) try {
     // the rules that matter for checking: the person's instructions, and the full skills when there are drafts
     const rules = (msgs[0] as { content: string }).content.split('\n\n').filter((x) => x.startsWith("The person's standing") || x.startsWith('About Zome'))
     const full = drafts.length ? await d.sql<{ name: string; instructions: string }>(`select name, instructions from skills where workspace_id = $1 and (kind is null or kind = $2) and instructions <> '' order by id`, [ws, a.kind]) : []
@@ -528,8 +550,8 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
     const brief = [
       `Task: ${msgs.find((m) => m.role === 'user')?.content ?? ''}`,
       ctx.plan ? `Plan: ${JSON.stringify(ctx.plan)}` : '',
-      `Rules and skills the work must follow:\n${skills.slice(0, 7000)}`,
-      `What the tools returned (the only source of facts):\n${ctx.seen.slice(-6000) || '(nothing)'}`,
+      `Rules and skills the work must follow:\n${skills.slice(0, 4500)}`,
+      `What the tools returned (the only source of facts):\n${ctx.seen.slice(-4000) || '(nothing)'}`,
       drafts.length ? `Drafts waiting for approval:\n${JSON.stringify(drafts.map((x) => ({ id: Number(x.id), type: x.type, ...x.payload })))}` : 'No drafts.',
       `The agent's answer:\n${answer}`,
     ].filter(Boolean).join('\n\n')
@@ -551,6 +573,10 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
       await d.sql(`update runs set review = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify({ verdict: fixed ? 'fixed' : r.data.verdict === 'fixed' ? 'fixed' : 'pass', notes, fixed }), ws, attempt])
       await step('check', fixed ? `Checked the work and fixed ${fixed} ${fixed === 1 ? 'draft' : 'drafts'}` : 'Checked the work: no problems found')
     }
+  } catch (e) {
+    // checking is a bonus: if it fails, the answer is still good and must still reach the person
+    if (e instanceof Cancelled) return currentStatus(d, ws, runId)
+    console.error('review failed; finishing without it', (e as Error).message)
   }
   const waiting = ctx.approvalsMade > 0 || drafts.length > 0
   if (waiting) await step('clock', `Waiting for your approval (${drafts.length || ctx.approvalsMade} ${(drafts.length || ctx.approvalsMade) === 1 ? 'item' : 'items'})`, 'waiting')

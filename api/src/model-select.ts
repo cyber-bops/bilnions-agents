@@ -1,5 +1,5 @@
 import type { Deps } from './env'
-import { listModels, bestOf, unavailableModels } from './groq'
+import { onAccount, bestOf, unavailableModels } from './groq'
 import { routeModel, fixedDecision, PREFERRED_IDS, type ModelRoutingDecision, type TaskCategory, type RoutingPolicy } from './model-registry'
 import { approvedFor, routingEnabled, type Role } from './model-profiles'
 
@@ -16,7 +16,9 @@ const ROLE: Partial<Record<TaskCategory, Role>> = { planning: 'plan', reviewing:
  * Never throws for lack of a model; model listing failure means "assume the registry".
  */
 export async function selectModel(d: Deps, task: TaskCategory, agentModel: string): Promise<Selected> {
-  const available = await listModels(d).catch(() => [] as string[])
+  // the account's model list is cached for five minutes: it does not change turn to turn,
+  // and fetching it before every plan and review was an extra round trip each time
+  const available = await onAccount(d).catch(() => [] as string[])
   const role = ROLE[task]
   if (role && routingEnabled(d.env)) {
     const approved = approvedFor(role, available)
