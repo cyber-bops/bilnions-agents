@@ -407,7 +407,7 @@ Status: **Implemented. Locally tested in the authoring sandbox only for pure log
 
 ## Stage 2 integration (follow-up)
 
-Status: **Implemented.** Stage 2 base was reported locally verified by the maintainer (full suite). This follow-up is **not yet verified**; see MANIFEST.
+Status: **Implemented and verified on the maintainer machine.** The maintainer subsequently ran the complete test suite successfully.
 
 - Runner selection: `api/src/model-select.ts` (`selectModel`) replaces `pickModel` and the old `strongest()`. Order: benchmark-approved profile (only with ICM_MODEL_ROUTING; none approved today) → `routeModel` over the models the account offers, skipping any set aside (busy/failing) → best model on the account → the agent's own model. `pickModel` was removed; `approvedFor` and `routingEnabled` remain. The agent's configured model still drives acting and summarisation (recorded as a `pinned` decision), so agent behaviour is unchanged.
 - `groqProvider(d)` in `groq.ts` implements the shared `Provider`, with the same stand-in and rate-limit handling; Busy/TooBig/Down/missing key/404/empty reply return explicit `errorCode`s, and unexpected errors still throw.
@@ -418,11 +418,11 @@ Status: **Implemented.** Stage 2 base was reported locally verified by the maint
 
 ### Stage 2 integration — test correction (after maintainer run: 10/12 passed)
 
-Both failures were test-fixture errors, not gate or adapter bugs. (1) An approved profile is honoured only if the account offers the model; the fake account did not list qwen, so the gate correctly refused it. The fixture now lists it and additional cases prove the gate (flag off, model not offered, other roles). (2) `fakeNet` is scripted and an empty script returns 400; the test supplied no turns. It now scripts turns and the benchmark scorer is asserted end-to-end against the real adapter. One genuine adapter fix: 401/403 now map to `unavailable` instead of `invalid_response`. Status: implemented; **not yet re-run by the maintainer**.
+Both failures were test-fixture errors, not gate or adapter bugs. (1) An approved profile is honoured only if the account offers the model; the fake account did not list qwen, so the gate correctly refused it. The fixture now lists it and additional cases prove the gate (flag off, model not offered, other roles). (2) `fakeNet` is scripted and an empty script returns 400; the test supplied no turns. It now scripts turns and the benchmark scorer is asserted end-to-end against the real adapter. One genuine adapter fix: 401/403 now map to `unavailable` instead of `invalid_response`. Status: implemented and verified; the maintainer subsequently reported that the complete test suite passed.
 
 ## Stage 3 — context, memory, orchestration (integrated)
 
-Status: **Implemented and wired into the run lifecycle. NOT verified end to end: the authoring sandbox has no PostgreSQL, no network and no `node_modules`, so the real Vitest suite, migration 0016 and every DB-backed test are NOT RUN. See `MANIFEST-STAGE3.md` for exact results.**
+Status: **Implemented, integrated and locally verified by the maintainer.** Verification: strict TypeScript check passed; Stage 3 unit tests passed (31/31); Stage 3 database tests passed (18/18); the maintainer also reported that the complete `npm test` suite passed. Production migration 0016 and Worker deployment have not been performed.
 
 Architecture decisions
 - The runner stays model-driven (one turn per call, state in `runs.messages`). Task state *mirrors* that loop instead of replacing it: the plan becomes a task with sequential dependent steps, `update_plan` progress is synced, Stop/fail/stale-run cancel it, a deadline comes from the run's wall-clock budget, and completion writes a structured summary. The handler-driven executor `runTask` (same state machine, in-memory and SQL stores) is kept for background jobs and is what Stage 4 discovery will use.
