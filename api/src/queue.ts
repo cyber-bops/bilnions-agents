@@ -13,7 +13,7 @@ export const CLAIM_LEASE_MS = 5 * 60_000
 const BACKOFF_BASE_MS = 30_000
 const BACKOFF_MAX_MS = 10 * 60_000
 
-export type Job = { id: number; run_id: number | null; kind: string; attempts: number }
+export type Job = { id: number; run_id: number | null; kind: string; attempts: number; locked_until: Date }
 
 // Idempotent: a second call for the same open job only brings its
 // available_at forward, never creates a duplicate.
@@ -35,27 +35,44 @@ export async function claimJobs(d: Deps, ws: string, limit: number, leaseMs = CL
     `update job_queue set completed_at = $2, locked_until = null, last_error = coalesce(last_error, 'Gave up after the maximum number of attempts')
       where workspace_id = $1 and completed_at is null and attempts >= max_attempts and (locked_until is null or locked_until < $2)`,
     [ws, now])
-  const rows = await d.sql<{ id: number; run_id: number | null; kind: string; attempts: number }>(
+  const rows = await d.sql<{ id: number; run_id: number | null; kind: string; attempts: number; locked_until: Date }>(
     `update job_queue set locked_until = $3, attempts = attempts + 1
       where id in (
         select id from job_queue
          where workspace_id = $1 and completed_at is null and available_at <= $2
            and (locked_until is null or locked_until < $2) and attempts < max_attempts
          order by available_at, id limit $4 for update skip locked)
-      returning id, run_id, kind, attempts`,
+      returning id, run_id, kind, attempts, locked_until`,
     [ws, now, new Date(now.getTime() + leaseMs), Math.max(1, Math.min(limit, 50))])
-  return rows.map((r) => ({ id: Number(r.id), run_id: r.run_id == null ? null : Number(r.run_id), kind: r.kind, attempts: Number(r.attempts) }))
+  return rows.map((r) => ({ id: Number(r.id), run_id: r.run_id == null ? null : Number(r.run_id), kind: r.kind, attempts: Number(r.attempts), locked_until: new Date(r.locked_until) }))
 }
 
-export async function completeJob(d: Deps, ws: string, id: number): Promise<void> {
-  await d.sql(`update job_queue set completed_at = $3, locked_until = null where workspace_id = $1 and id = $2 and completed_at is null`, [ws, id, d.now()])
+// Renew only the lease currently owned by this consumer.
+export async function renewJob(d: Deps, ws: string, id: number, currentLease: Date, leaseMs = CLAIM_LEASE_MS): Promise<Date | null> {
+  const next = new Date(d.now().getTime() + leaseMs)
+  const rows = await d.sql<{ locked_until: Date }>(
+    `update job_queue set locked_until = $4
+      where workspace_id = $1 and id = $2 and completed_at is null and locked_until = $3
+      returning locked_until`,
+    [ws, id, currentLease, next])
+  return rows.length ? new Date(rows[0].locked_until) : null
+}
+
+export async function completeJob(d: Deps, ws: string, id: number, lease?: Date): Promise<void> {
+  await d.sql(
+    `update job_queue set completed_at = $3, locked_until = null
+      where workspace_id = $1 and id = $2 and completed_at is null
+        and ($4::timestamptz is null or locked_until = $4)`,
+    [ws, id, d.now(), lease ?? null])
 }
 
 // The job made progress but is not finished: unlock it and reset its attempts.
-export async function releaseJob(d: Deps, ws: string, id: number, delayMs = 0): Promise<void> {
+export async function releaseJob(d: Deps, ws: string, id: number, delayMs = 0, lease?: Date): Promise<void> {
   await d.sql(
-    `update job_queue set locked_until = null, attempts = 0, available_at = $3 where workspace_id = $1 and id = $2 and completed_at is null`,
-    [ws, id, new Date(d.now().getTime() + delayMs)])
+    `update job_queue set locked_until = null, attempts = 0, available_at = $3
+      where workspace_id = $1 and id = $2 and completed_at is null
+        and ($4::timestamptz is null or locked_until = $4)`,
+    [ws, id, new Date(d.now().getTime() + delayMs), lease ?? null])
 }
 
 export function backoffMs(attempts: number): number {
@@ -63,13 +80,18 @@ export function backoffMs(attempts: number): number {
 }
 
 // The attempt failed. Retry later with backoff, or dead-letter at max_attempts.
-export async function failJob(d: Deps, ws: string, id: number, error: string): Promise<void> {
+export async function failJob(d: Deps, ws: string, id: number, error: string, lease?: Date): Promise<void> {
   const now = d.now()
-  const [j] = await d.sql<{ attempts: number }>(`select attempts from job_queue where workspace_id = $1 and id = $2`, [ws, id])
-  const wait = backoffMs(Number(j?.attempts ?? 1))
+  const [j] = await d.sql<{ attempts: number }>(
+    `select attempts from job_queue where workspace_id = $1 and id = $2
+      and completed_at is null and ($3::timestamptz is null or locked_until = $3)`,
+    [ws, id, lease ?? null])
+  if (!j) return
+  const wait = backoffMs(Number(j.attempts))
   await d.sql(
     `update job_queue set last_error = left($3, 500), locked_until = null, available_at = $4,
             completed_at = case when attempts >= max_attempts then $5::timestamptz else null end
-      where workspace_id = $1 and id = $2 and completed_at is null`,
-    [ws, id, error, new Date(now.getTime() + wait), now])
+      where workspace_id = $1 and id = $2 and completed_at is null
+        and ($6::timestamptz is null or locked_until = $6)`,
+    [ws, id, error, new Date(now.getTime() + wait), now, lease ?? null])
 }

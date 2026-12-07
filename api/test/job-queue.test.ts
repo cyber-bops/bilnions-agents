@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { fresh, applyMigrations, pool, sql, fakeNet, makeDeps } from './helpers'
 import { startRun } from '../src/runner'
 import { processQueue, resumeRuns } from '../src/schedule'
-import { enqueue, claimJobs, failJob, completeJob, backoffMs } from '../src/queue'
+import { enqueue, claimJobs, failJob, completeJob, releaseJob, renewJob, backoffMs } from '../src/queue'
 
 beforeEach(fresh)
 afterAll(() => pool.end())
@@ -35,6 +35,49 @@ describe('Phase C job queue', () => {
     const [a, b] = await Promise.all([claimJobs(d, 'zome', 5), claimJobs(d, 'zome', 5)])
     expect(a.length + b.length).toBe(1)
     expect((await jobs(id))[0].attempts).toBe(1)
+  })
+
+  it('renews a job lease and rejects renewal using an outdated lease', async () => {
+    let t = T0
+    const d = makeDeps(fakeNet(), () => t)
+    const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
+    t = new Date(T0.getTime() + 61_000)
+
+    const [job] = await claimJobs(d, 'zome', 1)
+    expect(job).toBeDefined()
+
+    t = new Date(t.getTime() + 60_000)
+    const renewed = await renewJob(d, 'zome', job.id, job.locked_until)
+
+    expect(renewed).not.toBeNull()
+    expect(renewed!.getTime()).toBe(t.getTime() + 5 * 60_000)
+    expect(await renewJob(d, 'zome', job.id, job.locked_until)).toBeNull()
+  })
+
+  it('prevents a stale worker from changing a job reclaimed by another worker', async () => {
+    let t = T0
+    const d = makeDeps(fakeNet(), () => t)
+    const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
+
+    t = new Date(T0.getTime() + 61_000)
+    const [first] = await claimJobs(d, 'zome', 1, 5_000)
+    expect(first).toBeDefined()
+
+    t = new Date(t.getTime() + 6_000)
+    const [second] = await claimJobs(d, 'zome', 1)
+    expect(second).toBeDefined()
+
+    await completeJob(d, 'zome', first.id, first.locked_until)
+    await releaseJob(d, 'zome', first.id, 0, first.locked_until)
+    await failJob(d, 'zome', first.id, 'stale worker error', first.locked_until)
+
+    const [row] = await jobs(id)
+    expect(row.completed_at).toBeNull()
+    expect(row.last_error).toBeNull()
+    expect(new Date(row.locked_until).getTime()).toBe(second.locked_until.getTime())
+
+    await completeJob(d, 'zome', second.id, second.locked_until)
+    expect((await jobs(id))[0].completed_at).not.toBeNull()
   })
 
   it('does not claim a job before it is due or while its lease holds', async () => {

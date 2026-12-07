@@ -1,3 +1,4 @@
+import { CLAIM_LEASE_MS, renewJob } from './queue'
 import { cancelRunTask, recoverRunTask } from './run-task'
 import type { Deps } from './env'
 import { lagos, LAGOS_OFFSET_MIN } from './util'
@@ -139,28 +140,78 @@ async function failStaleRun(d: Deps, ws: string, runId: number, attempt: number,
 // one at a time. A run that is finished, or that a live Worker is still
 // driving (free lock + fresh heartbeat test), is never executed here.
 export async function processQueue(d: Deps, ws: string, limit = 5): Promise<number> {
-  const jobs = await claimJobs(d, ws, limit)
   let ran = 0
-  for (const j of jobs) {
+
+  for (let i = 0; i < Math.max(1, Math.min(limit, 50)); i++) {
+    const [j] = await claimJobs(d, ws, 1)
+    if (!j) break
+    let leaseUntil = new Date(j.locked_until)
+    let leaseLost = false
+    let renewal = Promise.resolve()
+
+    const timer = setInterval(() => {
+      renewal = renewal.then(async () => {
+        if (leaseLost) return
+        try {
+          const next = await renewJob(d, ws, j.id, leaseUntil, CLAIM_LEASE_MS)
+          if (!next) leaseLost = true
+          else leaseUntil = next
+        } catch (e) {
+          console.error('job lease renewal failed', e)
+        }
+      })
+    }, 60_000)
+
+    const stopRenewal = async () => {
+      clearInterval(timer)
+      await renewal
+    }
+
     try {
-      if (j.kind !== RUN_TURN || j.run_id == null) { await completeJob(d, ws, j.id); continue }
+      if (j.kind !== RUN_TURN || j.run_id == null) {
+        await stopRenewal()
+        if (!leaseLost) await completeJob(d, ws, j.id, leaseUntil)
+        continue
+      }
+
       const [r] = await d.sql<{ status: string; lock_until: Date | null; alive: Date }>(
-        `select status, lock_until, coalesce(heartbeat_at, touched_at, started_at) as alive from runs where workspace_id = $1 and id = $2`, [ws, j.run_id])
-      if (!r || r.status !== 'running') { await completeJob(d, ws, j.id); continue }
+        `select status, lock_until, coalesce(heartbeat_at,touched_at,started_at) as alive
+          from runs where workspace_id = $1 and id = $2`, [ws, j.run_id])
+
+      if (!r || r.status !== 'running') {
+        await stopRenewal()
+        if (!leaseLost) await completeJob(d, ws, j.id, leaseUntil)
+        continue
+      }
+
       const stale = recoveryConfig(d).staleMs
       const now = d.now().getTime()
       const locked = r.lock_until != null && new Date(r.lock_until).getTime() > now
       const fresh = new Date(r.alive).getTime() > now - stale
-      if (locked || fresh) { await releaseJob(d, ws, j.id, stale); continue }
-      // Stage 3: claims left open by a dead worker become UNKNOWN outcomes (never re-run) before the run resumes
+
+      if (locked || fresh) {
+        await stopRenewal()
+        if (!leaseLost) await releaseJob(d, ws, j.id, stale, leaseUntil)
+        continue
+      }
+
       await recoverRunTask(d, ws, j.run_id, stale)
       const status = await execute(d, ws, j.run_id)
       ran++
-      if (status === 'running') await releaseJob(d, ws, j.id, 0)
-      else await completeJob(d, ws, j.id)
+
+      await stopRenewal()
+      if (!leaseLost) {
+        if (status === 'running') await releaseJob(d, ws, j.id, 0, leaseUntil)
+        else await completeJob(d, ws, j.id, leaseUntil)
+      }
     } catch (e) {
-      await failJob(d, ws, j.id, (e as Error).message ?? String(e)).catch((e2) => console.error('job fail not recorded', e2))
+      await stopRenewal()
+      if (!leaseLost) {
+        await failJob(d, ws, j.id, (e as Error).message ?? String(e), leaseUntil)
+          .catch((e2) => console.error('job fail not recorded', e2))
+      }
     }
   }
+
   return ran
 }
