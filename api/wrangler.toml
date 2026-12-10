@@ -13,7 +13,7 @@ crons = ["*/2 * * * *"]
 [vars]
 RUN_MAX_WALL_SECONDS = "14400"
 ALLOWED_EMAILS = "bops@usezome.com"
-FROM_ADDRESS = "Bops at Zome <bops@usezome.com>"
+FROM_ADDRESS = "Bops from Zome <bops@usezome.com>"
 REPLY_DOMAIN = "reply.usezome.com"
 FORWARD_TO = "bops@usezome.com"
 LOGIN_FROM = "Bilnions <agents@usezome.com>"

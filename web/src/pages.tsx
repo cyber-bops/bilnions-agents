@@ -231,7 +231,7 @@ function Composer({ to: to0 = '', subject: subject0 = '', replyTo, inline, onSen
         placeholder={inline ? `Reply to ${to0}…` : 'Write your email…'} aria-label="Email" />
       {err && <p className="err" role="alert">{err}</p>}
       <footer>
-        <span className="mute small">From Bops at Zome · replies come back here</span>
+        <span className="mute small">From Bops from Zome · replies come back here</span>
         <button className="btn primary" disabled={busy || !body.trim()}>{busy ? 'Sending…' : 'Send'}<Icon name="up" /></button>
       </footer>
     </form>

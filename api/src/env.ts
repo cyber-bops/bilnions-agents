@@ -48,7 +48,7 @@ export type Env = {
   // who may sign in, comma separated (the owner's addresses)
   ALLOWED_EMAILS: string
   // outreach sends from here; replies come back to replies+<id>@REPLY_DOMAIN
-  FROM_ADDRESS: string        // e.g. "Bops at Zome <bops@usezome.com>"
+  FROM_ADDRESS: string        // e.g. "Bops from Zome <bops@usezome.com>"
   REPLY_DOMAIN: string        // e.g. reply.usezome.com
   FORWARD_TO: string          // where a copy of every reply goes, e.g. bops@usezome.com
   LOGIN_FROM: string          // sender of sign-in codes, e.g. "Bilnions <agents@usezome.com>"
