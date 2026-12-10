@@ -227,6 +227,7 @@ export function buildQueryMatrix(area: string, box: [number, number, number, num
     }
   }
   if (!web) return out
+  const osm = out.splice(0)
   // the web, neighbourhood by neighbourhood, with the same fair order: every
   // neighbourhood is asked something before any is asked twice
   const { district, places } = neighbourhoodsFor(area)
@@ -242,7 +243,14 @@ export function buildQueryMatrix(area: string, box: [number, number, number, num
   for (const category of cats) {
     out.push({ id: `q${out.length}`, source: 'social', category, q: `${sayCategory(category)} ${area}${city}`, place: area, area, box, depth: 0, status: 'pending', attempts: 0 })
   }
-  return out
+  // web and map questions take turns, web first: the web answers in seconds,
+  // and a slow map server must not hold up everything behind it
+  const merged: PlanEntry[] = []
+  for (let i = 0; i < Math.max(out.length, osm.length); i++) {
+    if (out[i]) merged.push(out[i])
+    if (osm[i]) merged.push(osm[i])
+  }
+  return merged.map((e, i) => ({ ...e, id: `q${i}` }))
 }
 
 // Plans stored before this version have no per-entry state: entries before the
@@ -295,18 +303,19 @@ export async function overpassSearch(
   const cats = Array.isArray(category) ? category : [category]
   const kinds = [...new Set(cats.flatMap((c) => KIND_RE[c].split('|')))].join('|')
   const b = `${south},${west},${north},${east}`
-  const query = `[out:json][timeout:25];(nwr["amenity"~"^(${kinds})$"]["name"](${b});nwr["healthcare"~"^(${kinds})$"]["name"](${b}););out center tags ${limit};`
+  const query = `[out:json][timeout:12];(nwr["amenity"~"^(${kinds})$"]["name"](${b});nwr["healthcare"~"^(${kinds})$"]["name"](${b}););out center tags ${limit};`
   let elements: Element[] | null = null
   let provider = ''
   // An operator can point discovery at a working mirror without a deploy.
-  const hosts = [...(d.env.OVERPASS_URL ? [d.env.OVERPASS_URL] : []), ...overpassOrder(OVERPASS)]
+  // at most two servers per question, 15s each: a dead mirror costs seconds, not minutes
+  const hosts = [...(d.env.OVERPASS_URL ? [d.env.OVERPASS_URL] : []), ...overpassOrder(OVERPASS)].slice(0, 2)
   for (const host of hosts) {
     try {
       const r = await d.fetch(host, {
         method: 'POST',
         headers: { 'user-agent': OSM_UA, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(15_000),
       })
       if (!r.ok) { overpassDown(host); continue }
       const body = JSON.parse(await r.text()) as { elements?: Element[]; remark?: string }
@@ -1228,8 +1237,12 @@ export async function runReport(d: Deps, ws: string, runId: number): Promise<str
     const all = [...new Set(plan.map((e) => e.place ?? e.area).filter(Boolean) as string[])]
     const left = all.filter((p) => !done.has(p))
     const sources = [c.osm && `map ${c.osm}`, c.web && `web ${c.web}`, c.social && `social ${c.social}`].filter(Boolean).join(' · ')
+    const [{ known }] = await d.sql<{ known: number }>(
+      `select count(distinct x.contact_id)::int known from discovery_candidates x join contacts k on k.id = x.contact_id
+        where x.workspace_id = $1 and x.job_id = $2 and x.status = 'duplicate' and k.discovery_job_id is distinct from $2`, [ws, job.id])
     const rows = [
       ['Businesses saved', String(c.saved)],
+      ...(known ? [['Already in your contacts', String(known)]] : []),
       ['With an email', `${c.email}${c.saved ? ` (${Math.round((c.email / c.saved) * 100)}%)` : ''}`],
       ['With a phone', String(c.phone)],
       ...(sources ? [['Where they came from', sources]] : []),

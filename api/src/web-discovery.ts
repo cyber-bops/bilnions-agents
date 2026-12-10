@@ -32,8 +32,9 @@ const NEIGHBOURHOODS: Record<string, string[]> = {
 export function neighbourhoodsFor(area: string): { district: string; places: string[] } {
   const a = area.toLowerCase().replace(/,?\s*lagos\b/, '').trim()
   const key = Object.keys(NEIGHBOURHOODS).find((k) => a === k || a.startsWith(`${k} `) || a.endsWith(` ${k}`))
-  // a single neighbourhood asked for by name is searched on its own
-  if (!key || NEIGHBOURHOODS[key].some((n) => n.toLowerCase() === a)) return { district: area, places: [area.replace(/,?\s*lagos\b/i, '').trim() || area] }
+  // a single neighbourhood asked for by name is searched on its own (but the
+  // district's own name, e.g. "Surulere", means the whole district)
+  if (!key || (a !== key && NEIGHBOURHOODS[key].some((n) => n.toLowerCase() === a))) return { district: area, places: [area.replace(/,?\s*lagos\b/i, '').trim() || area] }
   return { district: key, places: NEIGHBOURHOODS[key] }
 }
 

@@ -1270,3 +1270,18 @@ button.tline-row:hover { background: var(--wash); }
 .slim .side-head .slim-btn { position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; opacity: 0; background: var(--wash); transition: opacity .15s; }
 .slim .side-head:hover .slim-btn, .slim .side-head .slim-btn:focus-visible { opacity: 1; }
 .slim .side-head:hover .logo { opacity: 0; }
+
+/* account at the foot of the sidebar: picture and email; the menu opens upwards, inside the screen */
+.side .side-foot { display: block; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--rule); }
+.side .account { padding: 4px 2px; gap: 10px; min-width: 0; }
+.side .avatar { width: 30px; height: 30px; flex: none; }
+.acct-email { display: none; }
+.side .acct-email { display: block; flex: 1; min-width: 0; text-align: left; font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .acct-email:hover { color: var(--ink); }
+.side .menu { top: auto; bottom: calc(100% + 8px); left: 0; right: auto; width: 232px; }
+.slim .side .acct-email { display: none; }
+.slim .side .side-foot { display: flex; justify-content: center; }
+.slim .side .account { padding: 4px 0; }
+@media (max-width: 860px) { .side .side-foot { display: none; } }
+.slim .side { overflow: visible; z-index: 30; }
+.slim .side .menu { left: 4px; }

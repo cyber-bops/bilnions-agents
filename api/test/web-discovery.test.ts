@@ -159,8 +159,8 @@ describe('a discovery job with web and social search', () => {
     const job = await createJob(d, 'zome', { kind: 'dome', area: 'Ikate', categories: ['clinic'] })
     await runToEnd(d, job.id, { maxEnrich: 0 })
     const rows = await sql<{ source: string; email: string | null; phone: string | null }>(`select source, email, phone from contacts where discovery_job_id = $1`, [job.id])
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ source: 'osm', email: 'info@gracemedical.ng', phone: '0803 123 4567' })
+    expect(rows).toHaveLength(1) // one business, found on the web and on the map
+    expect(rows[0]).toMatchObject({ email: 'info@gracemedical.ng', phone: '0803 123 4567' })
   })
 
   it('asks no web questions without a Tavily key', async () => {
@@ -257,5 +257,43 @@ describe('what the person sees: progress lines and the closing report', () => {
     await execute(d, 'zome', id)
     const [run] = await sql<{ answer: string }>(`select answer from runs where id = $1`, [id])
     expect(run.answer).toBe('Hello.')
+  })
+})
+
+describe('the Surulere-and-Yaba run (12 Dec)', () => {
+  it('a district named on its own means all its neighbourhoods', () => {
+    expect(neighbourhoodsFor('Surulere, Lagos').places.length).toBeGreaterThan(3)
+    expect(neighbourhoodsFor('Yaba').places).toContain('Akoka')
+    expect(neighbourhoodsFor('Bode Thomas').places).toEqual(['Bode Thomas'])
+  })
+
+  it('web and map questions take turns, web first', () => {
+    const plan = buildQueryMatrix('Surulere, Lagos', BOX, ['clinic', 'pharmacy'], true, true)
+    expect(plan.slice(0, 4).map((e) => e.source)).toEqual(['web', 'osm', 'web', 'osm'])
+    expect(new Set(plan.map((e) => e.id)).size).toBe(plan.length)
+  })
+
+  it('splits several places into one job each', async () => {
+    const { splitAreas } = await import('../src/tools')
+    expect(splitAreas('Surulere and Yaba')).toEqual(['Surulere, Lagos', 'Yaba, Lagos'])
+    expect(splitAreas('Ikeja, Yaba & Surulere, Lagos')).toEqual(['Ikeja, Lagos', 'Yaba, Lagos', 'Surulere, Lagos'])
+    expect(splitAreas('Surulere, Lagos')).toEqual(['Surulere, Lagos'])
+  })
+
+  it('asking again for an area already being searched continues it; two areas make two jobs', async () => {
+    const { startRun, execute } = await import('../src/runner')
+    const net = fakeNet({
+      osm: { bbox, elements: [] }, web: [],
+      model: [
+        { calls: [{ name: 'start_discovery', args: { area: 'Surulere and Yaba', categories: 'clinic' } }] },
+        { calls: [{ name: 'start_discovery', args: { area: 'Surulere, Lagos', categories: 'clinic' } }] },
+        { content: 'Searching.' },
+      ],
+    })
+    const d = makeDeps(net, undefined, KEY)
+    const id = await startRun(d, 'zome', 'dome', 'Find clinics in Surulere and Yaba', 'ask')
+    await execute(d, 'zome', id)
+    const jobs = await sql<{ area: string }>(`select area from discovery_jobs order by id`)
+    expect(jobs.map((j) => j.area)).toEqual(['Surulere, Lagos', 'Yaba, Lagos'])
   })
 })

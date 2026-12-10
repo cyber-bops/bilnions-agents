@@ -4,7 +4,7 @@ const I = {
   profile: <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5" />,
   community: <><path d="M9 4.5h2.5a5.5 5 0 0 1 0 10H9.8L6.5 17v-2.8A5.5 5 0 0 1 9 4.5z" /><path d="M16.2 10.6A4.3 4 0 0 1 17.5 19l2 1.5-.4-2.4" /></>,
   card: <><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="M3.5 10h17M7 14.5h3" /></>,
-  settings: <><rect x="3" y="7.5" width="18" height="9" rx="4.5" /><circle cx="7.5" cy="12" r="4.5" /></>,
+  settings: <><path d="M10.3 3.2a1.7 1.7 0 0 1 3.4 0l.15.9a1.7 1.7 0 0 0 2.5 1.04l.8-.46a1.7 1.7 0 0 1 2.32.62l.0.0a1.7 1.7 0 0 1-.62 2.32l-.8.46a1.7 1.7 0 0 0 0 2.94l.8.46a1.7 1.7 0 0 1 .62 2.32 1.7 1.7 0 0 1-2.32.62l-.8-.46a1.7 1.7 0 0 0-2.5 1.04l-.15.9a1.7 1.7 0 0 1-3.4 0l-.15-.9a1.7 1.7 0 0 0-2.5-1.04l-.8.46a1.7 1.7 0 0 1-2.32-.62 1.7 1.7 0 0 1 .62-2.32l.8-.46a1.7 1.7 0 0 0 0-2.94l-.8-.46a1.7 1.7 0 0 1-.62-2.32 1.7 1.7 0 0 1 2.32-.62l.8.46a1.7 1.7 0 0 0 2.5-1.04Z" /><circle cx="12" cy="12" r="2.8" /></>,
   help: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></>,
   out: <><path d="M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4" /><path d="M10 4l4 1.5v13L10 20" /><path d="M15 12h6M18.5 9.5 21 12l-2.5 2.5" /></>,
 }
@@ -56,6 +56,7 @@ export function AccountMenu({ photo, email, onSignOut }: { photo?: string; email
       <button ref={btn} className={`avatar${open ? ' open' : ''}`} aria-haspopup="menu" aria-expanded={open} aria-label="Your account" onClick={() => setOpen((o) => !o)}>
         <span><Avatar photo={photo} /></span>
       </button>
+      <button className="acct-email" onClick={() => setOpen((o) => !o)} tabIndex={-1} aria-hidden="true">{email}</button>
       {open && (
         <div className="menu" role="menu" aria-label="Your account" onKeyDown={arrows}>
           <p className="who">{email}</p>

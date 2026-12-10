@@ -795,7 +795,7 @@ const note: Tool = {
 // Each round says what it just covered ("Searched Ikate and Oniru: 14 saved so
 // far, 6 with an email"), so the person sees the work as it happens. The tool's
 // timeout is 60s, so it stops starting new rounds after about 35s.
-async function advanceSome(c: Ctx, jobId: number): Promise<discovery.AdvanceResult> {
+async function advanceSome(c: Ctx, jobId: number, budgetMs = 35_000): Promise<discovery.AdvanceResult> {
   const t0 = Date.now()
   const round = async () => {
     const before = await discovery.donePlaces(c.d, c.ws, jobId)
@@ -807,54 +807,93 @@ async function advanceSome(c: Ctx, jobId: number): Promise<discovery.AdvanceResu
     return r
   }
   let r = await round()
-  for (let i = 0; i < 10 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < 35_000; i++) {
+  for (let i = 0; i < 10 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < budgetMs; i++) {
     const more = await round()
     r = { ...more, queries: r.queries + more.queries }
   }
   return r
 }
 
+// "Surulere and Yaba", "Ikeja, Yaba & Surulere": one job per place. A city
+// name on its own ("Lagos") is the context, not another place.
+export function splitAreas(area: string): string[] {
+  const parts = area.split(/\s*(?:,|;|&|\band\b|\+)\s*/i).map((x) => x.trim()).filter(Boolean)
+  const places = parts.filter((x) => !/^(lagos|lagos state|nigeria|abuja)$/i.test(x))
+  const city = parts.find((x) => /^(lagos|abuja)$/i.test(x)) ?? 'Lagos'
+  if (places.length <= 1) return [area.trim()]
+  return [...new Set(places.map((x) => `${x.replace(/^./, (ch) => ch.toUpperCase())}, ${city}`))].slice(0, 5)
+}
+
+// the run's discovery jobs that still have work, oldest first
+async function openJobs(c: Ctx): Promise<number[]> {
+  const rows = await c.d.sql<{ id: number }>(
+    `select id from discovery_jobs where workspace_id = $1 and run_id = $2 and status in ('queued', 'running', 'paused') order by id`, [c.ws, c.runId])
+  return rows.map((r) => Number(r.id))
+}
+
+// Each open job gets its share of the time, so two areas move together.
+async function advanceAll(c: Ctx, ids: number[]): Promise<string> {
+  const share = Math.max(10_000, Math.floor(33_000 / Math.max(1, ids.length)))
+  const lines: string[] = []
+  for (const id of ids) {
+    if (c.signal?.aborted) break
+    const r = await advanceSome(c, id, share)
+    await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
+    const { ranked } = await discovery.rankJob(c.d, c.ws, id)
+    const top = ranked.slice(0, 6).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''}${x.email ? `, ${x.email}` : x.phone ? `, ${x.phone}` : ', no contact route yet'}`)
+    lines.push(`${r.job.area}: ${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${top.length ? `\nTop so far:\n${top.join('\n')}` : ''}`)
+  }
+  const left = (await openJobs(c)).length
+  return `${lines.join('\n\n')}\n${left ? `${left} job${left === 1 ? ' is' : 's are'} still running: call check_discovery again.` : 'Every job is finished.'} OpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+}
+
 const startDiscovery: Tool = {
-  spec: fn('start_discovery', 'Start a deterministic, resumable search for real health businesses in an area. Every result is saved with its source and deduplicated. It never sends anything.', {
+  spec: fn('start_discovery', 'Start a deterministic, resumable search for real health businesses in one or more areas ("Surulere and Yaba" makes one job each). It searches the map, the web and social pages, saves every result with its source, skips businesses already in contacts and reads their pages for emails. Calling it again for an area already being searched continues that search instead of starting another. It never sends anything.', {
     objective: str('What to find, in plain words'),
-    area: str('District and city, e.g. "Lekki, Lagos"'),
+    area: str('District(s) and city, e.g. "Lekki, Lagos" or "Surulere and Yaba, Lagos"'),
     categories: str('Comma-separated: clinic, hospital, pharmacy, dentist, laboratory (default clinic, hospital, pharmacy)'),
-    max_total: { type: 'number', description: 'At most this many businesses (default 60)' },
-    grid: { type: 'boolean', description: 'Split a dense area into four tiles' },
+    max_total: { type: 'number', description: 'At most this many businesses per area (default 60)' },
+    grid: { type: 'boolean', description: 'Split a dense area into four map tiles' },
   }, ['area']),
   icon: 'search', step: (a) => `Starting discovery in ${String(a.area ?? '').slice(0, 80)}`,
   async run(c, a) {
     const area = String(a.area ?? '').trim()
     if (!area) return 'Say which area to search, like "Lekki, Lagos".'
-    const job = await discovery.createJob(c.d, c.ws, {
-      kind: c.kind, objective: String(a.objective ?? `Find health businesses in ${area}`), area,
-      categories: a.categories, max_total: a.max_total, grid: !!a.grid, run_id: c.runId,
-    })
-    const r = await advanceSome(c, job.id)
-    await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: job.id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
-    const { ranked } = await discovery.rankJob(c.d, c.ws, job.id)
-    const top = ranked.slice(0, 8).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''}${x.email ? `, ${x.email}` : x.phone ? `, ${x.phone}` : ', no contact route yet'}`)
-    return `${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${top.length ? `\nTop so far:\n${top.join('\n')}` : ''}\nOpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+    const ids: number[] = []
+    for (const one of splitAreas(area)) {
+      // the same area already being searched (this run, or another in the last two hours): continue it
+      const [same] = await c.d.sql<{ id: number }>(
+        `select id from discovery_jobs where workspace_id = $1 and lower(area) = lower($2)
+            and ((run_id = $3 and status <> 'failed' and status <> 'cancelled') or (status in ('queued', 'running', 'paused') and created_at > $4))
+          order by id desc limit 1`,
+        [c.ws, one, c.runId, new Date(c.d.now().getTime() - 2 * 3600_000)])
+      if (same) {
+        await c.d.sql(`update discovery_jobs set run_id = $3 where workspace_id = $1 and id = $2`, [c.ws, same.id, c.runId])
+        ids.push(Number(same.id)); continue
+      }
+      const job = await discovery.createJob(c.d, c.ws, {
+        kind: c.kind, objective: String(a.objective ?? `Find health businesses in ${one}`), area: one,
+        categories: a.categories, max_total: a.max_total, grid: !!a.grid, run_id: c.runId,
+      })
+      ids.push(Number(job.id))
+    }
+    return advanceAll(c, ids)
   },
 }
 
 const checkDiscovery: Tool = {
-  spec: fn('check_discovery', 'Advance and report a discovery job. It runs the next few queries, saves what it finds and returns a plain summary. Resumable.', {
-    job_id: { type: 'number', description: 'The job to advance (default: this run\'s latest job)' },
+  spec: fn('check_discovery', "Advance every discovery job of this run (or one job) and report: it runs the next searches, saves what it finds and returns a plain summary. Call it again until it says every job is finished.", {
+    job_id: { type: 'number', description: 'Only this job (default: all of this run\'s unfinished jobs)' },
   }, []),
-  icon: 'search', step: (a) => (a.job_id ? `Advancing discovery job #${a.job_id}` : 'Advancing discovery'),
+  icon: 'search', step: (a) => (a.job_id ? `Continuing discovery job #${a.job_id}` : 'Continuing discovery'),
   async run(c, a) {
-    let id = Number(a.job_id) || 0
-    if (!id) {
+    let ids = a.job_id ? [Number(a.job_id)] : await openJobs(c)
+    if (!ids.length) {
       const [row] = await c.d.sql<{ id: number }>(`select id from discovery_jobs where workspace_id = $1 and run_id = $2 order by id desc limit 1`, [c.ws, c.runId])
       if (!row) return 'There is no discovery job for this run. Start one with start_discovery.'
-      id = Number(row.id)
+      ids = [Number(row.id)]
     }
-    const r = await advanceSome(c, id)
-    await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
-    const { ranked, excluded } = await discovery.rankJob(c.d, c.ws, id)
-    const top = ranked.slice(0, 10).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''} — ${x.reasons.slice(0, 2).join('; ')}`)
-    return `${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${excluded.length ? ` ${excluded.length} out of scope (public or non-health).` : ''}${top.length ? `\nRanked:\n${top.join('\n')}` : ''}\nOpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+    return advanceAll(c, ids)
   },
 }
 
