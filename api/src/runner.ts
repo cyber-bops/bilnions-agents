@@ -20,6 +20,7 @@ import { buildRunContext, fitMessages, inputBudget } from './run-context'
 import { claimEffect, UNGUARDED, type Claim } from './effect-guard'
 import { ensureRunTask, syncPlan, closeRunTask, cancelRunTask, noteUnknownOutcome } from './run-task'
 import { writeMemory } from './agent-memory'
+import { runReport } from './discovery'
 
 // A run is one ask in a conversation. It advances one turn at a time: each
 // turn is one model reply plus the tools it called, saved before the next
@@ -54,7 +55,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     // Each turn re-sends the whole conversation, so a turn that only ticks a plan step costs as much as one that does work.
     'How to work: follow your plan. Call update_plan in the same turn as your next real tool call, never on its own, and mark several steps at once. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
     // The scouting rules: spend turns on results, and stop when there are enough.
-    'When you are finding businesses: use start_discovery for a whole area (it saves and ranks them in one step) instead of many searches. Read the websites of the best few, not all of them. Save each good business with save_contact as soon as you have its email or phone, not at the end. Stop when you have what the person asked for, or about 10 solid leads, and report what you found. Never repeat a search or a website read you have already done.',
+    'When you are finding businesses: use start_discovery for a whole area (it searches the map, the web and social pages neighbourhood by neighbourhood, saves every business with its source, and reads their pages for emails). Then call check_discovery again and again until the job is done or the person has what they asked for; each call shows them its progress. Do not re-save what discovery already saved. Your final answer is two or three sentences on what stands out (the best leads, gaps); a report table with the counts is added for you, so do not write one. Never repeat a search or a website read you have already done.',
     [
       'How to write your answer: the person is running a business, not reading code. Write like a sharp colleague giving an update.',
       '- Start with one plain sentence saying what you found or did.',
@@ -366,6 +367,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       // what the person themselves wrote (never tool output, which stays untrusted)
       ask: msgs.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('You have not written an answer')).map((m) => m.content as string).join('\n'),
       attempt: run.attempt, turn: run.turns, toolCallsUsed: () => toolCallsUsed, signal: cancel.signal,
+      say: (icon, text) => step(icon, text),
     }
     // out of turns: report progress honestly instead of failing
     if (run.turns >= budget.max_turns) {
@@ -607,6 +609,10 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
     if (e instanceof Cancelled) return currentStatus(d, ws, runId)
     console.error('review failed; finishing without it', (e as Error).message)
   }
+  // a run that searched for businesses ends with the same short report every time, from the database
+  // (added after the check, so a rewritten answer cannot drop or change it)
+  const report = await runReport(d, ws, runId).catch(() => null)
+  if (report && !answer.includes('**Report: ')) answer = `${answer.trim()}\n\n${report}`
   const waiting = ctx.approvalsMade > 0 || drafts.length > 0
   if (waiting) await step('clock', `Waiting for your approval (${drafts.length || ctx.approvalsMade} ${(drafts.length || ctx.approvalsMade) === 1 ? 'item' : 'items'})`, 'waiting')
   if (ctx.plan) await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(ctx.plan), ws, attempt])

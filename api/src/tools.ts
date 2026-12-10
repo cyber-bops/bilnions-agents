@@ -30,6 +30,8 @@ export type Ctx = {
   attempt: number; turn: number; toolCallsUsed: () => number
   // aborts when the run is stopped or superseded; tools that can, stop waiting
   signal?: AbortSignal
+  // a progress line the person sees at once, while a long tool works
+  say?: (icon: string, text: string) => Promise<unknown>
 }
 
 // Every approval a tool creates goes through here. It is one statement gated on
@@ -771,11 +773,23 @@ const note: Tool = {
 // One discovery tool call used to advance two queries and return, so a sweep of an area
 // took one whole model turn (thousands of tokens and often a minute of rate-limit wait)
 // per two queries. It now keeps going while there is more to do, for a bounded time.
+// Each round says what it just covered ("Searched Ikate and Oniru: 14 saved so
+// far, 6 with an email"), so the person sees the work as it happens. The tool's
+// timeout is 60s, so it stops starting new rounds after about 35s.
 async function advanceSome(c: Ctx, jobId: number): Promise<discovery.AdvanceResult> {
   const t0 = Date.now()
-  let r = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
-  for (let i = 0; i < 4 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < 15_000; i++) {
-    const more = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 2, maxPromote: 40, maxVerify: 3 })
+  const round = async () => {
+    const before = await discovery.donePlaces(c.d, c.ws, jobId)
+    const r = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 3, maxPromote: 40, maxVerify: 3, maxEnrich: 4, concurrency: 3 })
+    if (c.say) {
+      const line = await discovery.progressLine(c.d, c.ws, r.job, before)
+      if (line) await c.say('search', line).catch(() => {})
+    }
+    return r
+  }
+  let r = await round()
+  for (let i = 0; i < 10 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < 35_000; i++) {
+    const more = await round()
     r = { ...more, queries: r.queries + more.queries }
   }
   return r

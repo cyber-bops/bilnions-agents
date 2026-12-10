@@ -1170,3 +1170,77 @@ export function jobLine(job: Job): string {
   if (job.error) bits.push(`note: ${job.error}`)
   return bits.join('; ')
 }
+
+// --- what the person sees while a job works, and at the end ------------------
+
+// Places whose every question is answered, for "what did this round cover".
+export async function donePlaces(d: Deps, ws: string, jobId: number): Promise<Set<string>> {
+  const job = await loadJob(d, ws, jobId)
+  if (!job) return new Set()
+  const plan = normalisePlan(job.query_matrix, Number((job.cursor as any)?.next ?? 0))
+  return placesDone(plan)
+}
+function placesDone(plan: PlanEntry[]): Set<string> {
+  const by = new Map<string, boolean>()
+  for (const e of plan) {
+    const p = e.place ?? e.area
+    if (!p) continue
+    const finished = e.status !== 'pending'
+    by.set(p, (by.get(p) ?? true) && finished)
+  }
+  return new Set([...by].filter(([, ok]) => ok).map(([p]) => p))
+}
+
+async function jobCounts(d: Deps, ws: string, jobId: number) {
+  const [c] = await d.sql<{ saved: number; email: number; phone: number; osm: number; web: number; social: number }>(
+    `select count(*)::int saved, count(email)::int email, count(phone)::int phone,
+            count(*) filter (where source = 'osm')::int osm, count(*) filter (where source = 'tavily')::int web,
+            count(*) filter (where source = 'social')::int social
+       from contacts where workspace_id = $1 and discovery_job_id = $2`, [ws, jobId])
+  return c
+}
+
+const listPlaces = (p: string[]) => (p.length <= 3 ? p.join(p.length === 2 ? ' and ' : ', ').replace(/, ([^,]*)$/, ' and $1') : `${p.slice(0, 3).join(', ')} and ${p.length - 3} more`)
+
+// One line after a round of work, or null when the round did nothing new.
+export async function progressLine(d: Deps, ws: string, job: Job, before: Set<string>): Promise<string | null> {
+  const plan = normalisePlan(job.query_matrix, Number((job.cursor as any)?.next ?? 0))
+  const now = placesDone(plan)
+  const fresh = [...now].filter((p) => !before.has(p))
+  const c = await jobCounts(d, ws, job.id)
+  const totalPlaces = new Set(plan.map((e) => e.place ?? e.area).filter(Boolean)).size
+  const where = fresh.length ? `Searched ${listPlaces(fresh)}` : job.status === 'done' ? 'Finished searching' : null
+  if (!where) return null
+  return `${where}: ${c.saved} saved so far, ${c.email} with an email (${now.size} of ${totalPlaces} places done)`
+}
+
+// The short, fixed-format report at the end of a run that used discovery. Every
+// number comes from the database, never from the model.
+export async function runReport(d: Deps, ws: string, runId: number): Promise<string | null> {
+  const jobs = await d.sql<Job>(`select * from discovery_jobs where workspace_id = $1 and run_id = $2 order by id`, [ws, runId])
+  if (!jobs.length) return null
+  const parts: string[] = []
+  for (const job of jobs) {
+    const c = await jobCounts(d, ws, job.id)
+    const plan = normalisePlan(job.query_matrix, Number((job.cursor as any)?.next ?? 0))
+    const sum = planSummary(plan)
+    const done = placesDone(plan)
+    const all = [...new Set(plan.map((e) => e.place ?? e.area).filter(Boolean) as string[])]
+    const left = all.filter((p) => !done.has(p))
+    const sources = [c.osm && `map ${c.osm}`, c.web && `web ${c.web}`, c.social && `social ${c.social}`].filter(Boolean).join(' · ')
+    const rows = [
+      ['Businesses saved', String(c.saved)],
+      ['With an email', `${c.email}${c.saved ? ` (${Math.round((c.email / c.saved) * 100)}%)` : ''}`],
+      ['With a phone', String(c.phone)],
+      ...(sources ? [['Where they came from', sources]] : []),
+      ['Searches', `${sum.done + sum.split} of ${sum.total} done${sum.failed ? ` · ${sum.failed} failed` : ''}${sum.deferred ? ` · ${sum.deferred} not run` : ''}`],
+    ]
+    parts.push([
+      `**Report: ${job.area}**${job.status !== 'done' ? ` (still running, job ${job.id})` : ''}`,
+      '', '| | |', '|---|---|', ...rows.map(([k, v]) => `| ${k} | ${v} |`),
+      left.length ? `\nNot covered yet: ${listPlaces(left)}. Say "continue" to carry on.` : '',
+      'The full list is in Contacts. Nothing has been sent.',
+    ].filter((x) => x !== '').join('\n'))
+  }
+  return parts.join('\n\n')
+}

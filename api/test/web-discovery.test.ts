@@ -223,3 +223,39 @@ describe("reading a business's own pages", () => {
     expect(c).toMatchObject({ email: 'lekkismile@gmail.com', email_source: 'social' })
   })
 })
+
+describe('what the person sees: progress lines and the closing report', () => {
+  it('says which places a round covered, then ends the run with a report from the database', async () => {
+    const { startRun, execute } = await import('../src/runner')
+    const elements = [{ type: 'node', id: 1, lat: 6.43, lon: 3.47, tags: { name: 'Cedar Clinic', amenity: 'clinic', 'contact:email': 'hi@cedar.ng', phone: '0809 111 2222' } }]
+    const net = fakeNet({
+      osm: { bbox, elements },
+      web: [{ title: 'Grace Medical Centre', url: 'https://gracemedical.ng/', content: 'info@gracemedical.ng' }],
+      model: [
+        { calls: [{ name: 'start_discovery', args: { area: 'Ikate', categories: 'clinic' } }] },
+        { content: 'Found two clinics in Ikate; Grace Medical looks strongest.' },
+      ],
+    })
+    const d = makeDeps(net, undefined, KEY)
+    const id = await startRun(d, 'zome', 'dome', 'Find clinics in Ikate', 'ask')
+    await execute(d, 'zome', id)
+    const steps = (await sql<{ text: string }>(`select text from steps where run_id = $1 order by id`, [id])).map((s) => s.text)
+    expect(steps.some((t) => /^Searched Ikate: \d+ saved so far, \d+ with an email \(1 of 1 places done\)$/.test(t))).toBe(true)
+    const [run] = await sql<{ answer: string }>(`select answer from runs where id = $1`, [id])
+    expect(run.answer).toContain('Grace Medical looks strongest')
+    expect(run.answer).toContain('**Report: Ikate**')
+    expect(run.answer).toMatch(/\| Businesses saved \| 2 \|/)
+    expect(run.answer).toMatch(/\| With an email \| 2 \(100%\) \|/)
+    expect(run.answer).toContain('map 1 · web 1')
+    expect(run.answer).toContain('Nothing has been sent.')
+  })
+
+  it('adds no report to a run that did not search', async () => {
+    const { startRun, execute } = await import('../src/runner')
+    const d = makeDeps(fakeNet({ model: [{ content: 'Hello.' }] }))
+    const id = await startRun(d, 'zome', 'dome', 'Say hello', 'ask')
+    await execute(d, 'zome', id)
+    const [run] = await sql<{ answer: string }>(`select answer from runs where id = $1`, [id])
+    expect(run.answer).toBe('Hello.')
+  })
+})
