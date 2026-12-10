@@ -23,6 +23,8 @@ const COLOR: Record<Kind, { base: string; light: string; dark: string; tint: str
   capsule: { base: '#FF5EC4', light: '#FFB3E8', dark: '#D3329A', tint: '#FFEDF8' },
   clock: { base: '#5B6CFF', light: '#ADB6FF', dark: '#3341D6', tint: '#EEF0FF' },
 }
+// An agent's colour for UI accents: base for fills and rings, ink for text on white (readable), tint for soft backgrounds
+export const agentColor = (k: Kind) => ({ base: COLOR[k].base, ink: COLOR[k].dark, tint: COLOR[k].tint })
 // where the light catches each body
 const GLINT: Record<Kind, { x: number; y: number; rx: number; ry: number; r: number }> = {
   dome: { x: 23, y: 22, rx: 7, ry: 3.6, r: -32 },

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
+import { Bilnion, BILNIONS, agentColor, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
 import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
@@ -204,7 +204,7 @@ async function copy(text: string) {
 // is done, one line you can open, like "Worked through 6 steps · 41s".
 // The plan as a short timeline: where it is now, what is done, what is left,
 // and what "done" means. While it works, the current step is marked Now.
-function PlanCard({ plan, live, started, finished }: { plan: NonNullable<RunDetail['plan']>; live: boolean; started: string; finished: string | null }) {
+function PlanCard({ plan, live, started, finished, kind }: { plan: NonNullable<RunDetail['plan']>; live: boolean; started: string; finished: string | null; kind: Kind }) {
   const [, tick] = useState(0)
   useEffect(() => { if (!live) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [live])
   const n = plan.steps.length
@@ -214,7 +214,8 @@ function PlanCard({ plan, live, started, finished }: { plan: NonNullable<RunDeta
   const current = nowAt >= 0 ? nowAt : live ? plan.steps.findIndex((s) => s.status === 'todo') : -1
   const all = doneN === n
   return (
-    <section className={`plan-card${live ? ' live' : ''}${all ? ' complete' : ''}`} aria-label="Plan">
+    <section className={`plan-card${live ? ' live' : ''}${all ? ' complete' : ''}`} aria-label="Plan"
+      style={(() => { const c = agentColor(kind); return { '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties })()}>
       <header className="plan-head">
         <span className="plan-label">{live && <i className="plan-pulse" aria-hidden />}{all ? 'Plan complete' : live ? 'Working the plan' : 'Plan'}</span>
         <span className="plan-n">{all ? `${n} of ${n}` : current >= 0 ? `Step ${current + 1} of ${n}` : `${doneN} of ${n} done`}</span>
@@ -250,7 +251,7 @@ function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: numb
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
   const steps = r.steps.filter((st) => !st.text.startsWith('Plan step ') && st.state !== 'dismissed')
   const waiting = steps.filter((st) => st.state === 'waiting')
-  const planCard = plan && <PlanCard plan={plan} live={live} started={r.started_at} finished={r.finished_at} />
+  const planCard = plan && <PlanCard plan={plan} live={live} started={r.started_at} finished={r.finished_at} kind={r.kind} />
   const list = (items: typeof steps) => (
     <ol className="steps">
       {items.map((st, i) => <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>)}
