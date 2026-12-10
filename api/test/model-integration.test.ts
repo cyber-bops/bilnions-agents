@@ -125,7 +125,7 @@ describe('model_calls retention', () => {
   })
   it('prunes only expired rows, in bounded batches, and leaves unexpired rows', async () => {
     const d = makeDeps(fakeNet()); const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
-    for (let i = 0; i < 3; i++) await sql(`insert into model_calls (workspace_id, run_id, task, requested_model, outcome, expires_at) values ('zome', $1, 'acting', 'old', 'ok', now() - interval '1 day')`, [id])
+    for (let i = 0; i < 3; i++) await sql(`insert into model_calls (workspace_id, run_id, task, requested_model, outcome, expires_at) values ('zome', $1, 'acting', 'old', 'ok', timestamptz '2026-12-06T09:00:00Z' /* a day before the test clock */)`, [id])
     await sql(`insert into model_calls (workspace_id, run_id, task, requested_model, outcome) values ('zome', $1, 'acting', 'keep', 'ok')`, [id])
     expect((await cleanupExpired(d, 'zome', 2)).model_calls).toBe(2)
     expect((await cleanupExpired(d, 'zome', 2)).model_calls).toBe(1)

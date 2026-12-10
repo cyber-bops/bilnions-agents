@@ -136,7 +136,7 @@ describe('Phase B runtime integration', () => {
     const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
     await sql(
       `insert into run_events (workspace_id, run_id, seq, type, expires_at)
-       values ('zome', $1, 999, 'status', now() - interval '1 day')`, [id])
+       values ('zome', $1, 999, 'status', timestamptz '2026-12-06T09:00:00Z' /* a day before the test clock */)`, [id])
     const deleted = await cleanupExpired(d, 'zome')
     expect(deleted.run_events).toBeGreaterThanOrEqual(1)
     expect((await sql(`select 1 from run_events where run_id = $1 and seq = 999`, [id])).length).toBe(0)
@@ -146,7 +146,7 @@ describe('Phase B runtime integration', () => {
     const d = makeDeps(fakeNet())
     const id = await startRun(d, 'zome', 'dome', 'go', 'ask')
     for (let i = 0; i < 3; i++) {
-      await sql(`insert into run_events (workspace_id, run_id, seq, type, expires_at) values ('zome', $1, $2, 'status', now() - interval '1 day')`, [id, 1000 + i])
+      await sql(`insert into run_events (workspace_id, run_id, seq, type, expires_at) values ('zome', $1, $2, 'status', timestamptz '2026-12-06T09:00:00Z' /* a day before the test clock */)`, [id, 1000 + i])
     }
     expect((await cleanupExpired(d, 'zome', 2)).run_events).toBe(2)
     expect((await cleanupExpired(d, 'zome', 2)).run_events).toBe(1)

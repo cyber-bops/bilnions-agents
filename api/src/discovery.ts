@@ -3,10 +3,14 @@ import {
   normaliseName, normaliseEmail, businessDomain, normalisePhone, phoneSyntax,
   emailVerification, websiteReachable,
 } from './verification'
+import { neighbourhoodsFor, sayCategory, webSearch, isSocialUrl, emailsIn, phonesIn, type WebFound } from './web-discovery'
+import { safeFetch } from './safe-fetch'
 
 // Deterministic, resumable merchant discovery.
 //
-// The engine never asks a model what it found. It asks OpenStreetMap, persists
+// The engine never asks a model what it found. It asks OpenStreetMap and, when
+// web search is connected, the web and social pages of each neighbourhood
+// (web-discovery.ts: a name comes from the result's own title). It persists
 // every raw element before asking the next question, computes exact-match keys,
 // links or saves a contact, attaches field-level evidence, and ranks with a
 // fixed score. A model may summarise the result, but it cannot change what was
@@ -38,8 +42,22 @@ const OSM_UA = 'Bilnions/1.0 (+https://agents.usezome.com)'
 const OVERPASS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ]
+// Which servers answered lately, in this worker's memory: the last one that
+// worked is asked first, and one that just failed waits a few minutes, so a
+// dead mirror costs one timeout, not one per query.
+const overpassHealth = new Map<string, { okAt?: number; downUntil?: number }>()
+export function overpassOrder(hosts: string[], now = Date.now()): string[] {
+  const up = hosts.filter((h) => !((overpassHealth.get(h)?.downUntil ?? 0) > now))
+  const down = hosts.filter((h) => !up.includes(h))
+  up.sort((a, b) => (overpassHealth.get(b)?.okAt ?? 0) - (overpassHealth.get(a)?.okAt ?? 0))
+  return [...up, ...down] // a resting server is still tried last, never skipped outright
+}
+export function resetOverpassHealth() { overpassHealth.clear() }
+const overpassOk = (h: string) => overpassHealth.set(h, { okAt: Date.now() })
+const overpassDown = (h: string) => overpassHealth.set(h, { ...overpassHealth.get(h), downUntil: Date.now() + 5 * 60_000 })
 
 export type Query = { category: HealthCategory; area: string; box: [number, number, number, number] }
 
@@ -54,8 +72,12 @@ export type Query = { category: HealthCategory; area: string; box: [number, numb
 //   failed   gave up after MAX_ATTEMPTS provider failures
 //   deferred deliberately not run: query budget or max_total reached
 export type PlanStatus = 'pending' | 'done' | 'split' | 'failed' | 'deferred'
+export type PlanSource = 'osm' | 'web' | 'social'
 export type PlanEntry = Query & {
   id: string
+  source?: PlanSource     // absent on plans from before web search: OpenStreetMap
+  q?: string              // web and social: the search words
+  place?: string          // web and social: the neighbourhood searched
   tile?: string
   depth: number
   parent?: string
@@ -194,15 +216,31 @@ export function tiles(box: [number, number, number, number]): { label: string; b
 // provider outage) therefore leaves an even gap, not a missing category or a
 // missing corner of the map. The order is deterministic, so a resumed job asks
 // the same questions in the same order.
-export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false): PlanEntry[] {
+export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false, web = false): PlanEntry[] {
   const cats = [...new Set(categories)]
   const areas = grid ? tiles(box).map((t) => ({ label: `${area} (${t.label})`, tile: t.label, box: t.box })) : [{ label: area, tile: undefined as string | undefined, box }]
   const out: PlanEntry[] = []
   for (let round = 0; round < cats.length; round++) {
     for (let t = 0; t < areas.length; t++) {
       const category = cats[(round + t) % cats.length]
-      out.push({ id: `q${out.length}`, category, area: areas[t].label, box: areas[t].box, tile: areas[t].tile, depth: 0, status: 'pending', attempts: 0 })
+      out.push({ id: `q${out.length}`, source: 'osm', category, area: areas[t].label, box: areas[t].box, tile: areas[t].tile, depth: 0, status: 'pending', attempts: 0 })
     }
+  }
+  if (!web) return out
+  // the web, neighbourhood by neighbourhood, with the same fair order: every
+  // neighbourhood is asked something before any is asked twice
+  const { district, places } = neighbourhoodsFor(area)
+  const city = /lagos/i.test(area) ? '' : ' Lagos'
+  for (let round = 0; round < cats.length; round++) {
+    for (let p = 0; p < places.length; p++) {
+      const category = cats[(round + p) % cats.length]
+      const where = places[p] === district || places[p].toLowerCase().includes(district.toLowerCase()) ? places[p] : `${places[p]}, ${district.replace(/^./, (c) => c.toUpperCase())}`
+      out.push({ id: `q${out.length}`, source: 'web', category, q: `${sayCategory(category)} in ${where}${city}`, place: places[p], area, box, depth: 0, status: 'pending', attempts: 0 })
+    }
+  }
+  // public Instagram and Facebook pages: many clinics have no website
+  for (const category of cats) {
+    out.push({ id: `q${out.length}`, source: 'social', category, q: `${sayCategory(category)} ${area}${city}`, place: area, area, box, depth: 0, status: 'pending', attempts: 0 })
   }
   return out
 }
@@ -261,7 +299,7 @@ export async function overpassSearch(
   let elements: Element[] | null = null
   let provider = ''
   // An operator can point discovery at a working mirror without a deploy.
-  const hosts = [d.env.OVERPASS_URL, ...OVERPASS].filter((h): h is string => !!h)
+  const hosts = [...(d.env.OVERPASS_URL ? [d.env.OVERPASS_URL] : []), ...overpassOrder(OVERPASS)]
   for (const host of hosts) {
     try {
       const r = await d.fetch(host, {
@@ -270,14 +308,15 @@ export async function overpassSearch(
         body: `data=${encodeURIComponent(query)}`,
         signal: AbortSignal.timeout(30_000),
       })
-      if (!r.ok) continue
+      if (!r.ok) { overpassDown(host); continue }
       const body = JSON.parse(await r.text()) as { elements?: Element[]; remark?: string }
-      if (!Array.isArray(body.elements)) continue
-      if (!body.elements.length && body.remark) continue // gave up: busy or timed out
+      if (!Array.isArray(body.elements)) { overpassDown(host); continue }
+      if (!body.elements.length && body.remark) { overpassDown(host); continue } // gave up: busy or timed out
       elements = body.elements
       provider = host
+      overpassOk(host)
       break
-    } catch { /* not answering, or not data */ }
+    } catch { overpassDown(host) /* not answering, or not data */ }
   }
   if (!elements) return { error: 'OpenStreetMap search servers are not answering properly right now.' }
   const found: Found[] = []
@@ -303,6 +342,8 @@ export async function overpassSearch(
   // more in this box than we were given.
   return { found, provider, truncated: elements.length >= limit }
 }
+
+const webToFound = (w: WebFound): Found => ({ source_ref: w.source_ref, name: w.name, area: w.area, website: w.website, email: w.email, phone: w.phone, raw: w.raw })
 
 // --- one definition of "the same business" ---------------------------------
 //
@@ -543,8 +584,21 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
     const match = bestMatch(known.map((r) => ({ id: Number(r.id), key: {
       place: r.place_id, email: normaliseEmail(r.email), domain: businessDomain(r.normalised_domain), phone: r.normalised_phone, name: r.normalised_name,
       area: String(r.area ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), lat: r.lat, lng: r.lng } as MatchKey })), { ...k, place })
-    if (match) {
-      await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, match.row.id, d.now()])
+    // Within one job (one district), the same name found by a *different* source
+    // (the map, then a web or social page) is the same business: sources say the
+    // area differently, so the name+area rule would keep them apart. Two results
+    // from the same source with the same name stay apart, as everywhere else.
+    let sameJob: { id: number } | undefined
+    if (!match && k.name) {
+      ;[sameJob] = await d.sql<{ id: number }>(
+        `select id from contacts where workspace_id = $1 and discovery_job_id = $2 and normalised_name = $3 and source <> $4
+           and (select count(*) from contacts x where x.workspace_id = $1 and x.discovery_job_id = $2 and x.normalised_name = $3) = 1
+         order by id limit 1`, [ws, job.id, k.name, c.source])
+    }
+    const into = match ? match.row.id : sameJob?.id
+    if (into) {
+      await d.sql(`update discovery_candidates set contact_id = $3, status = 'duplicate', updated_at = $4 where workspace_id = $1 and id = $2`, [ws, c.id, into, d.now()])
+      await fillMissing(d, ws, into, c, k)
       duplicates++
       continue
     }
@@ -579,13 +633,106 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
     for (const [field, value] of evidence) {
       if (!value) continue
       await d.sql(
-        `insert into contact_evidence (workspace_id, contact_id, field, value, source, method, confidence, verified)
-         values ($1, $2, $3, $4, $5, 'listing', $6, false)`,
-        [ws, contactId, field, String(value).slice(0, 500), c.source, c.source === 'manual' ? 0.4 : 0.6])
+        `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+         values ($1, $2, $3, $4, $5, $7, 'listing', $6, false)`,
+        [ws, contactId, field, String(value).slice(0, 500), c.source, c.source === 'manual' ? 0.4 : 0.6, typeof c.raw?.url === 'string' ? c.raw.url : null])
     }
     saved++
   }
   return { saved, duplicates, ambiguous }
+}
+
+// A duplicate may still know something the saved contact does not (the map has
+// the phone, the clinic's Instagram has the email). Fill only empty fields,
+// never overwrite, and record where each value came from.
+async function fillMissing(d: Deps, ws: string, contactId: number, c: { source: string; phone: string | null; website: string | null; raw: Record<string, unknown> }, k: MatchKey) {
+  const [ct] = await d.sql<{ email: string | null; phone: string | null; website: string | null }>(`select email, phone, website from contacts where workspace_id = $1 and id = $2`, [ws, contactId])
+  if (!ct) return
+  const add: [string, string][] = []
+  if (!ct.email && k.email) {
+    const [taken] = await d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [ws, k.email, contactId])
+    if (!taken) add.push(['email', k.email])
+  }
+  if (!ct.phone && c.phone) add.push(['phone', c.phone])
+  if (!ct.website && c.website) add.push(['website', c.website])
+  if (!add.length) return
+  const v = Object.fromEntries(add)
+  await d.sql(
+    `update contacts set email = coalesce(email, $3), email_source = case when email is null and $3::text is not null then $6 else email_source end,
+            email_status = case when email is null and $3::text is not null then 'syntax_valid' else email_status end,
+            phone = coalesce(phone, $4), normalised_phone = coalesce(normalised_phone, $7), website = coalesce(website, $5),
+            last_verified_at = case when email is null and $3::text is not null then null else last_verified_at end
+      where workspace_id = $1 and id = $2`,
+    [ws, contactId, v.email ?? null, v.phone ?? null, v.website ?? null, c.source, k.phone])
+  for (const [field, value] of add) {
+    await d.sql(
+      `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+       values ($1, $2, $3, $4, $5, $6, 'listing', 0.6, false)`,
+      [ws, contactId, field, value.slice(0, 500), c.source, typeof c.raw?.url === 'string' ? c.raw.url : null])
+  }
+}
+
+// Stage 04: read a bounded batch of saved businesses' own pages for a public
+// email and phone. A website's home, contact and about pages are read at once
+// through the safe fetcher; a social page is read through Tavily Extract (the
+// platforms refuse plain requests). Each found value keeps its page as
+// evidence. A page that gives nothing is still marked read.
+const PAGES = ['/', '/contact', '/contact-us', '/about']
+export async function enrichSome(d: Deps, ws: string, job: Job, limit: number): Promise<{ read: number; emails: number; phones: number }> {
+  const rows = await d.sql<{ id: number; website: string; phone: string | null }>(
+    `select id, website, phone from contacts
+      where workspace_id = $1 and discovery_job_id = $2 and email is null and website is not null and enriched_at is null
+      order by id limit $3`, [ws, job.id, limit])
+  let emails = 0, phones = 0
+  await Promise.all(rows.map(async (ct) => {
+    let text = '', from = ct.website, source = 'website'
+    try {
+      if (isSocialUrl(ct.website)) {
+        source = 'social'
+        if (d.env.TAVILY_API_KEY) {
+          const r = await d.fetch('https://api.tavily.com/extract', {
+            method: 'POST', headers: { authorization: `Bearer ${d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ urls: [ct.website] }), signal: AbortSignal.timeout(20_000),
+          })
+          if (r.ok) text = String(((await r.json()) as { results?: { raw_content?: string }[] }).results?.[0]?.raw_content ?? '')
+        }
+      } else {
+        const base = new URL(/^https?:\/\//i.test(ct.website) ? ct.website : `https://${ct.website}`)
+        const got = await Promise.all(PAGES.map((p) => safeFetch(d, new URL(p, base).toString(), { timeoutMs: 7000 })))
+        const okPages = got.filter((g) => g.ok) as Extract<Awaited<ReturnType<typeof safeFetch>>, { ok: true }>[]
+        // a page that says where to write, first
+        okPages.sort((a, b) => Number(/contact/i.test(b.url)) - Number(/contact/i.test(a.url)))
+        text = okPages.map((g) => g.body.slice(0, 200_000)).join('\n')
+        from = okPages.find((g) => emailsIn(g.body).length)?.url ?? okPages[0]?.url ?? ct.website
+      }
+    } catch { /* unreadable: marked read below, nothing found */ }
+    const site = businessDomain(ct.website)
+    const found = emailsIn(text)
+    // the business's own domain first, then any other address on its own page
+    const email = found.find((e) => site && e.endsWith(`@${site}`)) ?? found[0] ?? null
+    const phone = !ct.phone ? phonesIn(text.replace(/<[^>]+>/g, ' '))[0] ?? null : null
+    let taken = false
+    if (email) [taken] = (await d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [ws, email, ct.id])).map(() => true)
+    const useEmail = email && !taken ? email : null
+    await d.sql(
+      `update contacts set enriched_at = $3,
+              email = coalesce(email, $4), email_source = case when email is null and $4::text is not null then $6 else email_source end,
+              email_status = case when email is null and $4::text is not null then 'syntax_valid' else email_status end,
+              normalised_domain = coalesce(normalised_domain, $7),
+              last_verified_at = case when email is null and $4::text is not null then null else last_verified_at end,
+              phone = coalesce(phone, $5), normalised_phone = coalesce(normalised_phone, $8)
+        where workspace_id = $1 and id = $2`,
+      [ws, ct.id, d.now(), useEmail, phone, source, useEmail ? businessDomain(useEmail.split('@')[1]) : null, phone ? normalisePhone(phone) : null])
+    for (const [field, value] of [['email', useEmail], ['phone', phone]] as const) {
+      if (!value) continue
+      await d.sql(
+        `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+         values ($1, $2, $3, $4, $5, $6, 'page_read', 0.7, false)`, [ws, ct.id, field, value, source, from])
+    }
+    if (useEmail) emails++
+    if (phone) phones++
+  }))
+  return { read: rows.length, emails, phones }
 }
 
 async function verifyNew(d: Deps, ws: string, job: Job, limit: number): Promise<number> {
@@ -683,6 +830,7 @@ export type AdvanceOptions = {
   maxQueries?: number      // provider requests in this call (1..12)
   maxPromote?: number
   maxVerify?: number
+  maxEnrich?: number       // saved businesses whose own pages are read in this call (default 4)
   concurrency?: number     // simultaneous provider requests (1..3, default 1)
   minIntervalMs?: number   // minimum gap between request starts (default env or 1000)
 }
@@ -728,7 +876,13 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   // asking the provider anything. A flaky geocoder is retried across calls
   // instead of failing the job on the first miss.
   if (!plan.length) {
-    const resolved = await resolveAreaBox(d, job.area)
+    const web = !!d.env.TAVILY_API_KEY
+    let resolved = await resolveAreaBox(d, job.area)
+    // the map's area lookup is down, but web search can still cover the area
+    if ('error' in resolved && web && !(resolved as any).unknown) {
+      stats.map_skipped = resolved.error
+      resolved = { box: [0, 0, 0, 0], provider: 'none' }
+    }
     if ('error' in resolved) {
       cursor.resolve_attempts = Number(cursor.resolve_attempts ?? 0) + 1
       stats.failed_queries.push({ area: job.area, error: resolved.error })
@@ -741,7 +895,8 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
       await saveJob(d, ws, job, owner, true)
       return empty(job, job.error)
     }
-    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid)
+    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid, web)
+    if (resolved.provider === 'none') plan = plan.filter((e) => e.source !== 'osm')
     cursor.next = 0; cursor.box = resolved.box; cursor.provider = resolved.provider
     if (!plan.length) {
       job.status = 'failed'; job.error = 'No queries to run.'
@@ -761,7 +916,9 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   const perCall = clamp(opts.maxQueries ?? 2, 1, MAX_QUERIES_PER_ADVANCE, 2)
   const concurrency = clamp(opts.concurrency ?? 1, 1, MAX_CONCURRENCY, 1)
   const gap = Math.max(0, opts.minIntervalMs ?? Number(d.env.DISCOVERY_MIN_INTERVAL_MS ?? 1000))
-  let issued = 0, failuresInRow = 0
+  let issued = 0
+  const failuresInRow: Record<string, number> = {}
+  const downThisCall = new Set<string>() // a source that failed twice in a row rests until the next call
   const triedThisCall = new Set<string>() // a failed query waits for a later call; it is not hammered
   let nextSlot = 0
   const slot = async () => { // rate limit: request starts are at least `gap` apart
@@ -774,44 +931,56 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   // failing query cannot block the rest. Results are persisted in plan order
   // after each small batch.
   while (issued < perCall && Number(stats.requests ?? 0) < budget && Number(stats.saved ?? 0) < maxTotal) {
-    const pending = plan.map((e, i) => ({ e, i })).filter((x) => x.e.status === 'pending' && !triedThisCall.has(x.e.id))
+    const pending = plan.map((e, i) => ({ e, i })).filter((x) => x.e.status === 'pending' && !triedThisCall.has(x.e.id) && !downThisCall.has(x.e.source ?? 'osm'))
       .sort((x, y) => x.e.attempts - y.e.attempts || x.i - y.i)
     if (!pending.length) break
     const n = Math.min(concurrency, perCall - issued, budget - Number(stats.requests ?? 0), pending.length)
     const batch = pending.slice(0, n).map((x) => x.e)
-    const results = await Promise.all(batch.map(async (q) => { await slot(); return overpassSearch(d, q.category, q.box) }))
+    const results = await Promise.all(batch.map(async (q): Promise<{ found: Found[]; provider: string; truncated: boolean } | { error: string }> => {
+      await slot()
+      if ((q.source ?? 'osm') === 'osm') return overpassSearch(d, q.category, q.box)
+      const w = await webSearch(d, q.q ?? `${sayCategory(q.category)} ${q.area}`, q.source === 'social' ? 'social' : 'web', q.place ?? q.area)
+      if ('error' in w) return w
+      stats.web_dropped = Number(stats.web_dropped ?? 0) + w.dropped
+      return { found: w.found.map(webToFound), provider: w.provider, truncated: false }
+    }))
     issued += batch.length
     for (const q of batch) triedThisCall.add(q.id)
     stats.requests = Number(stats.requests ?? 0) + batch.length
 
     for (let bi = 0; bi < batch.length; bi++) {
       const q = batch[bi], result = results[bi]
+      const src = q.source ?? 'osm'
       if ('error' in result) {
         q.attempts++
         q.error = result.error
         stats.provider_failures = Number(stats.provider_failures ?? 0) + 1
         stats.failed_queries = [...stats.failed_queries, { id: q.id, category: q.category, area: q.area, attempt: q.attempts, error: result.error }].slice(-50)
         if (q.attempts >= MAX_ATTEMPTS) { q.status = 'failed'; q.reason = 'provider_failed' }
-        failuresInRow++
+        failuresInRow[src] = (failuresInRow[src] ?? 0) + 1
+        // two failures in a row means that source is down, not one bad query: the others carry on
+        if (failuresInRow[src] >= 2) downThisCall.add(src)
         error = `${result.error} The job is paused and can be resumed.`
         continue
       }
-      failuresInRow = 0
+      failuresInRow[src] = 0
       delete q.error
       // one statement for the whole answer: each SQL call is a Worker subrequest,
       // and a dense answer can hold 200 places
       const rowsIn = result.found.map((f) => {
         const nk = normaliseCandidate(f)
-        return { source_ref: f.source_ref, raw: f.raw, name: f.name, address: f.address ?? null, area: f.area ?? null, phone: f.phone ?? null,
+        // a social page is labelled social whichever question found it
+        const source = src === 'osm' ? 'osm' : f.source_ref.startsWith('social:') ? 'social' : 'tavily'
+        return { source, source_ref: f.source_ref, raw: f.raw, name: f.name, address: f.address ?? null, area: f.area ?? null, phone: f.phone ?? null,
           website: f.website ?? null, email: f.email ?? null, lat: f.lat ?? null, lng: f.lng ?? null,
           normalised_name: nk.name, normalised_domain: nk.domain, normalised_phone: nk.phone, dedupe_key: nk.dedupe_key }
       })
       const added = rowsIn.length ? await d.sql<{ id: number }>(
         `insert into discovery_candidates (workspace_id, job_id, source, source_ref, raw, name, address, area, phone, website, email, lat, lng,
                                            normalised_name, normalised_domain, normalised_phone, dedupe_key, query_id)
-         select $1, $2, 'osm', x.source_ref, x.raw, x.name, x.address, x.area, x.phone, x.website, x.email, x.lat, x.lng,
+         select $1, $2, x.source, x.source_ref, x.raw, x.name, x.address, x.area, x.phone, x.website, x.email, x.lat, x.lng,
                 x.normalised_name, x.normalised_domain, x.normalised_phone, x.dedupe_key, $4
-           from jsonb_to_recordset($3::jsonb) as x(source_ref text, raw jsonb, name text, address text, area text, phone text, website text, email text,
+           from jsonb_to_recordset($3::jsonb) as x(source text, source_ref text, raw jsonb, name text, address text, area text, phone text, website text, email text,
                                                    lat double precision, lng double precision, normalised_name text, normalised_domain text, normalised_phone text, dedupe_key text)
          on conflict (job_id, source, source_ref) where source_ref is not null do nothing returning id`,
         [ws, job.id, JSON.stringify(rowsIn), q.id]) : []
@@ -837,8 +1006,6 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     }
     sync()
     await saveJob(d, ws, job, owner)
-    // two failures in a row means the provider is down, not one bad query
-    if (failuresInRow >= 2) break
   }
 
   // Stages 03-05: normalise, link or save, and verify a bounded batch.
@@ -847,6 +1014,9 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   stats.saved = Number(stats.saved ?? 0) + promoted.saved
   stats.duplicates = Number(stats.duplicates ?? 0) + promoted.duplicates
   stats.ambiguous = Number(stats.ambiguous ?? 0) + promoted.ambiguous
+  const enriched = await enrichSome(d, ws, job, Math.max(0, opts.maxEnrich ?? 4))
+  stats.enriched = Number(stats.enriched ?? 0) + enriched.read
+  stats.emails_found = Number(stats.emails_found ?? 0) + enriched.emails
   const verified = await verifyNew(d, ws, job, Math.max(0, opts.maxVerify ?? 5))
   stats.verified = Number(stats.verified ?? 0) + verified
 
@@ -862,7 +1032,9 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
 
   // Done means nothing is left that a later call could still do.
   const pendingLeft = plan.some((e) => e.status === 'pending')
-  const workLeft = pendingLeft || (!capped && Number(waiting) > 0)
+  const [{ n: unread }] = await d.sql<{ n: string }>(`select count(*) n from contacts where workspace_id = $1 and discovery_job_id = $2 and email is null and website is not null and enriched_at is null`, [ws, job.id])
+  // pages still to read count only when this caller reads pages (maxEnrich 0 turns reading off)
+  const workLeft = pendingLeft || (!capped && Number(waiting) > 0) || ((opts.maxEnrich ?? 4) > 0 && Number(unread) > 0)
   job.status = workLeft ? 'paused' : 'done'
   const c = planSummary(plan)
   stats.coverage = c.complete && !workLeft ? 'complete' : workLeft ? 'in_progress' : 'partial'
