@@ -168,7 +168,12 @@ export function makeApi(w: Wiring) {
       // accepted only if it is a declared workflow; otherwise an obvious ask
       // maps to one deterministic workflow. Anything else has no workflow.
       const asked = b.workflow ? String(b.workflow).slice(0, 120) : null
-      const workflow = asked && manifest(asked) ? asked : (icmEnabled(d) ? selectWorkflow(kind, text) : null)
+      let workflow: string | null = asked && manifest(asked) ? asked : (icmEnabled(d) ? selectWorkflow(kind, text) : null)
+      // a follow-on message ("carry on", "do the rest") keeps the workflow its conversation started with
+      if (!workflow && b.thread && icmEnabled(d)) {
+        const [prev] = await d.sql<{ workflow: string | null }>(`select workflow from runs where workspace_id = $1 and thread_id = $2 and workflow is not null order by id desc limit 1`, [wid, Number(b.thread)])
+        workflow = prev?.workflow && manifest(prev.workflow) ? prev.workflow : null
+      }
       const id = await startRun(d, wid, kind, withFiles(text.slice(0, 4000), files.filter((f: { text: string }) => f.text.trim())), 'ask', b.thread ? Number(b.thread) : null, {
         budget: cleanBudgetInput(b.budget) ?? undefined,
         workflow,

@@ -25,7 +25,7 @@ export async function fresh() {
 
 export const ENV: Env = {
   DATABASE_URL: DB_URL, GROQ_API_KEY: 'test-groq', RESEND_API_KEY: 'test-resend', PLACES_API_KEY: 'test-places',
-  ALLOWED_EMAILS: 'bops@usezome.com', FROM_ADDRESS: 'Bops at Zome <bops@usezome.com>', REPLY_DOMAIN: 'reply.usezome.com',
+  ALLOWED_EMAILS: 'bops@usezome.com', FROM_ADDRESS: 'Bops from Zome <bops@usezome.com>', REPLY_DOMAIN: 'reply.usezome.com',
   FORWARD_TO: 'bops@usezome.com', LOGIN_FROM: 'Zome Agents <agents@usezome.com>', WORKSPACE: 'zome', DISCOVERY_MIN_INTERVAL_MS: '0',
 }
 

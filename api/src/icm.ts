@@ -155,7 +155,7 @@ export function selectWorkflow(kind: string, ask: string): string | null {
   const find = /\b(find|discover|prospect|prospecting|list|search|cover|build a list)\b/.test(text)
   if (kind === 'dome' && health && find) return '10_merchant_discovery'
   if (kind === 'dome' && /\b(follow[- ]?up|chase|nudge)\b/.test(text)) return '40_follow_up'
-  if (kind === 'dome' && /\b(draft|write|rewrite)\b/.test(text) && /\b(email|message)\b/.test(text)) return '30_merchant_outreach'
+  if (kind === 'dome' && /\b(draft|write|rewrite)\b/.test(text) && /\b(emails?|e-mails?|mails?|messages?|outreach)\b/.test(text)) return '30_merchant_outreach'
   if (kind === 'dome' && /\b(research|brief)\b/.test(text) && /\b(merchant|clinic|contact|business)\b/.test(text)) return '20_merchant_research'
   if (kind === 'capsule' && /\b(post|linkedin|instagram|twitter|x)\b/.test(text)) return '50_social_intelligence'
   return null

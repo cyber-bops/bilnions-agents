@@ -54,7 +54,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     // Each turn re-sends the whole conversation, so a turn that only ticks a plan step costs as much as one that does work.
     'How to work: follow your plan. Call update_plan in the same turn as your next real tool call, never on its own, and mark several steps at once. Prefer doing over describing: use your tools. If a tool fails or finds nothing, try another way (a nearby or wider area, the contact or about page, another source) before giving up, and say what you tried. Quality beats quantity: three excellent, specific drafts beat ten generic ones.',
     // The scouting rules: spend turns on results, and stop when there are enough.
-    'When you are finding businesses: use start_discovery for a whole area (it saves and ranks them in one step) instead of many searches. Read the websites of the best few, not all of them. Save each good business with save_contact as soon as you have its email or phone, not at the end. Stop when you have what the person asked for, or about 10 solid leads, and report what you found. Never repeat a search or a website read you have already done.',
+    'When you are finding businesses: use start_discovery for a whole area (it saves and ranks them in one step) instead of many searches. Read the websites of the best few, not all of them. Save each good business with save_contact as soon as you have its email or phone, not at the end. Stop when you have what the person asked for, or about 10 solid leads, and report what you found. Never repeat a search or a website read you have already done. If two searches do not give a business an email you trust, move on to the next one. Only save an email that belongs to the business itself, found on its own website or its own listing. Never save an address that belongs to a booking, directory, listing or telemedicine site (a different domain from the business). If you only have a phone and a website, save those without an email.',
     [
       'How to write your answer: the person is running a business, not reading code. Write like a sharp colleague giving an update.',
       '- Start with one plain sentence saying what you found or did.',
@@ -242,7 +242,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
   if (!run) return currentStatus(d, ws, runId)
   // aborts when this turn stops being active (Stop pressed, run failed, or a newer Worker took it)
   const cancel = new AbortController()
-  turn.stop = watchCancel(d, ws, runId, run.attempt, cancel, 2000, { lockSec: LOCK_SEC, everyMs: 20_000 })
+  turn.stop = watchCancel(d, ws, runId, run.attempt, cancel, 8000, { lockSec: LOCK_SEC, everyMs: 20_000 })
 
   // Every write that belongs to this turn carries the attempt. A Worker that
   // lost its claim can still finish its HTTP request, but it cannot append a

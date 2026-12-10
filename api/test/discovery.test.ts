@@ -207,6 +207,7 @@ describe('workflow selection', () => {
     expect(selectWorkflow('dome', 'Find dental clinics in Lekki and save the ones with an email')).toBe('10_merchant_discovery')
     expect(selectWorkflow('dome', 'Research Admiralty Clinic before I email them')).toBe('20_merchant_research')
     expect(selectWorkflow('dome', 'Draft a first email to Admiralty Clinic')).toBe('30_merchant_outreach')
+    expect(selectWorkflow('dome', 'I need you draft outreach mails for all verified contacts')).toBe('30_merchant_outreach')
     expect(selectWorkflow('dome', 'Follow up with the clinics that have not replied')).toBe('40_follow_up')
     expect(selectWorkflow('capsule', 'Write a LinkedIn post about our week')).toBe('50_social_intelligence')
     // no health-and-find match: no workflow, not a guess

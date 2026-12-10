@@ -1,4 +1,4 @@
-import { neon } from '@neondatabase/serverless'
+import { Pool } from '@neondatabase/serverless'
 import type { Context } from 'hono'
 import type { Deps, Env, Sql } from './env'
 import { makeApi } from './api'
@@ -11,9 +11,11 @@ import { receive, threadId } from './inbound'
 // schedules and briefings, and an email handler for replies.
 
 export function deps(env: Env): Deps {
-  const q = neon(env.DATABASE_URL)
-  const sql: Sql = async (text, params = []) => (await q(text, params as any[])) as any
-  return { env, sql, fetch: (...a) => fetch(...a), now: () => new Date() }
+  // a WebSocket pool instead of one HTTP fetch per query: queries on an open socket do not count as subrequests
+  const pool = new Pool({ connectionString: env.DATABASE_URL, max: 4, idleTimeoutMillis: 5000 })
+  pool.on('error', (e) => console.error('db pool error', e))
+  const sql: Sql = async (text, params = []) => (await pool.query(text, params as any[])).rows as any
+  return { env, sql, fetch: (...a) => fetch(...a), now: () => new Date(), close: () => pool.end() }
 }
 
 const app = makeApi({ deps, later: (c: Context, p) => c.executionCtx.waitUntil(p) })
@@ -24,11 +26,13 @@ export default {
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {
     const d = deps(env)
     ctx.waitUntil((async () => {
+      try {
       await resumeRuns(d, env.WORKSPACE)
       // finish discovery jobs that nobody is advancing; a failure here must not stop the rest
       await resumeDiscoveryJobs(d, env.WORKSPACE).catch((e) => console.error('discovery resume failed', e))
       await runDueBriefings(d, env.WORKSPACE)
       await runDueAgents(d, env.WORKSPACE)
+      } finally { await d.close?.() }
     })())
   },
 
