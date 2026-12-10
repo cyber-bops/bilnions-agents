@@ -202,21 +202,55 @@ async function copy(text: string) {
 
 // The agent's working: while it runs, the plan and the latest steps; once it
 // is done, one line you can open, like "Worked through 6 steps · 41s".
+// The plan as a short timeline: where it is now, what is done, what is left,
+// and what "done" means. While it works, the current step is marked Now.
+function PlanCard({ plan, live, started, finished }: { plan: NonNullable<RunDetail['plan']>; live: boolean; started: string; finished: string | null }) {
+  const [, tick] = useState(0)
+  useEffect(() => { if (!live) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [live])
+  const n = plan.steps.length
+  const doneN = plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length
+  // the step being worked on: the one marked doing, else the first not done while it runs
+  const nowAt = plan.steps.findIndex((s) => s.status === 'doing')
+  const current = nowAt >= 0 ? nowAt : live ? plan.steps.findIndex((s) => s.status === 'todo') : -1
+  const all = doneN === n
+  return (
+    <section className={`plan-card${live ? ' live' : ''}${all ? ' complete' : ''}`} aria-label="Plan">
+      <header className="plan-head">
+        <span className="plan-label">{live && <i className="plan-pulse" aria-hidden />}{all ? 'Plan complete' : live ? 'Working the plan' : 'Plan'}</span>
+        <span className="plan-n">{all ? `${n} of ${n}` : current >= 0 ? `Step ${current + 1} of ${n}` : `${doneN} of ${n} done`}</span>
+      </header>
+      <p className="plan-goal">{plan.goal}</p>
+      <div className="plan-segs" role="progressbar" aria-valuemin={0} aria-valuemax={n} aria-valuenow={doneN}>
+        {plan.steps.map((s, i) => <i key={i} className={i === current ? 'doing' : s.status} />)}
+      </div>
+      <ol className="plan-steps">
+        {plan.steps.map((st, i) => {
+          const state = i === current ? 'doing' : st.status
+          return (
+            <li key={i} className={state}>
+              <span className="plan-mark" aria-hidden>{state === 'done' ? <Icon name="check" /> : state === 'skipped' ? <Icon name="x" /> : i + 1}</span>
+              <span className="plan-text">{st.text}{state === 'doing' && live && <b className="plan-now">Now</b>}{st.note && <em>{st.note}</em>}</span>
+            </li>
+          )
+        })}
+      </ol>
+      {(plan.done_when || live || finished) && (
+        <footer className="plan-foot">
+          {plan.done_when && <span><Icon name="check" />Done when {plan.done_when.replace(/^done when:?\s*/i, '').replace(/^./, (c) => c.toLowerCase())}</span>}
+          <span className="plan-time">{took(started, finished ?? new Date().toISOString())}</span>
+        </footer>
+      )}
+    </section>
+  )
+}
+
 function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: number }) {
   const [open, setOpen] = useState(false)
   const plan = r.plan
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
   const steps = r.steps.filter((st) => !st.text.startsWith('Plan step ') && st.state !== 'dismissed')
   const waiting = steps.filter((st) => st.state === 'waiting')
-  const planCard = plan && (
-    <div className="plan-card">
-      <div className="plan-head"><b>Plan</b><span className="mute small">{plan.goal}</span><span className="plan-n">{doneN}/{plan.steps.length}</span></div>
-      <div className="plan-bar"><i style={{ width: `${(doneN / plan.steps.length) * 100}%` }} /></div>
-      <ol className="plan-steps">
-        {plan.steps.map((st, i) => <li key={i} className={st.status}><Icon name={STEP_ICON[st.status]} /><span>{st.text}{st.note && <em> · {st.note}</em>}</span></li>)}
-      </ol>
-    </div>
-  )
+  const planCard = plan && <PlanCard plan={plan} live={live} started={r.started_at} finished={r.finished_at} />
   const list = (items: typeof steps) => (
     <ol className="steps">
       {items.map((st, i) => <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>)}

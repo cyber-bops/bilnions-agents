@@ -881,20 +881,43 @@ button.tline-row:hover { background: var(--wash); }
 @media (max-width: 860px) { .shell { grid-template-rows: 60px 1fr; } .workspace .panel, .workspace .panel-scrim { top: 60px; bottom: calc(64px + env(safe-area-inset-bottom)); } }
 
 /* ===== plans, reviews, ratings, goals, budgets ===== */
-.plan-card { margin: 12px 0 14px 28px; padding: 12px 14px; border-radius: 12px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule); }
-.plan-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
-.plan-head .mute { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plan-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .plan-bar, .goal-bar, .budget { height: 4px; border-radius: 4px; background: var(--hover); margin: 8px 0; overflow: hidden; }
 .plan-bar i, .goal-bar i, .budget i { display: block; height: 100%; border-radius: 4px; background: var(--ink); transition: width .4s var(--ease); }
-.goal-bar.hit i { background: #1FAE6A; }
-.plan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.plan-steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; color: var(--ink-2); }
-.plan-steps li .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--ink-3); }
-.plan-steps li.done { color: var(--ink); } .plan-steps li.done .ic { color: #1FAE6A; }
-.plan-steps li.doing .ic { color: var(--accent); }
-.plan-steps li.skipped { text-decoration: line-through; color: var(--ink-3); }
-.plan-steps em { font-style: normal; color: var(--ink-3); }
+.plan-card { margin: 12px 0 16px 28px; padding: 14px 16px 12px; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule); }
+.plan-card.live { box-shadow: var(--shadow), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, var(--rule)); }
+.plan-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-label { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.plan-card.live .plan-label { color: var(--accent); }
+.plan-card.complete .plan-label { color: #1A8F58; }
+.plan-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); animation: plan-pulse 1.6s ease-out infinite; }
+@keyframes plan-pulse { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.plan-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.plan-goal { margin: 6px 0 10px; font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--ink); }
+.plan-segs { display: flex; gap: 4px; margin: 0 0 12px; }
+.plan-segs i { flex: 1; height: 4px; border-radius: 4px; background: var(--hover); transition: background .4s var(--ease); }
+.plan-segs i.done { background: var(--ink); }
+.plan-segs i.skipped { background: var(--ink-3); opacity: .4; }
+.plan-segs i.doing { background: linear-gradient(90deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 35%, var(--hover)) 50%, var(--accent) 100%); background-size: 200% 100%; animation: plan-flow 1.4s linear infinite; }
+@keyframes plan-flow { to { background-position: -200% 0; } }
+.plan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; position: relative; }
+.plan-steps li { position: relative; display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; padding: 5px 0; font-size: 14px; line-height: 1.45; color: var(--ink-3); }
+.plan-steps li:not(:last-child)::after { content: ''; position: absolute; left: 10.5px; top: 28px; bottom: -4px; width: 1px; background: var(--rule); }
+.plan-steps li.done:not(:last-child)::after { background: var(--ink-3); opacity: .5; }
+.plan-mark { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-3); background: var(--paper); box-shadow: inset 0 0 0 1px var(--rule); }
+.plan-mark .ic { width: 13px; height: 13px; stroke-width: 2.4; }
+.plan-steps li.done { color: var(--ink-2); }
+.plan-steps li.done .plan-mark { background: #1FAE6A; color: #fff; box-shadow: none; }
+.plan-steps li.doing { color: var(--ink); font-weight: 500; }
+.plan-steps li.doing .plan-mark { color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--paper)); }
+.plan-steps li.skipped .plan-text { text-decoration: line-through; }
+.plan-text { padding-top: 1px; min-width: 0; }
+.plan-now { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 99px; font-size: 10.5px; font-weight: 600; letter-spacing: .03em; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); vertical-align: 1px; }
+.plan-steps em { display: block; font-style: normal; font-weight: 400; font-size: 12.5px; color: var(--ink-3); margin-top: 1px; }
+.plan-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--ink-3); }
+.plan-foot span:first-child { display: inline-flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.plan-foot .ic { width: 13px; height: 13px; flex: none; margin-top: 2px; }
+.plan-time { font-variant-numeric: tabular-nums; flex: none; }
+@media (prefers-reduced-motion: reduce) { .plan-pulse, .plan-segs i.doing { animation: none; } }
 .review-chip { margin: 10px 0 0 28px; font-size: 12.5px; }
 .review-chip button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: #E9F8F0; color: #0E7A47; font-weight: 500; }
 .review-chip button .ic { width: 14px; height: 14px; }
