@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, agentColor, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
+import { api, runTitle, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
 import { ApprovalItem } from './Approval'
 import { QuestionCard } from './Question'
 import { Md, plain } from './Md'
@@ -114,7 +114,7 @@ function Panel({ agent, save, kind, runs, current }: { agent: AgentRow; save: (p
             {runs?.length ? (
               <ul className="rows runs-mini">
                 {runs.slice(0, 8).map((r) => (
-                  <li key={r.id} className={r.id === current ? 'on' : ''}><a href={`#/agent/${slug}/${r.id}`}><span className={`sdot ${r.status}`} /><span className="grow ell">{r.ask}</span><span className="mute small">{ago(r.last_at)}</span></a></li>
+                  <li key={r.id} className={r.id === current ? 'on' : ''}><a href={`#/agent/${slug}/${r.id}`}><span className={`sdot ${r.status}`} /><span className="grow ell">{runTitle(r)}</span><span className="mute small">{ago(r.last_at)}</span></a></li>
                 ))}
               </ul>
             ) : <p className="note">No conversations yet.</p>}
@@ -485,7 +485,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
                 <li key={t.id}>
                   <a href={`#/agent/${slug}/${t.id}`} className="recent-row">
                     <span className={`dot-s ${t.status}`} aria-hidden="true" />
-                    <span className="grow ell">{t.ask.split('\n\n<<file ')[0]}</span>
+                    <span className="grow ell">{runTitle(t)}</span>
                     <span className="mute small">{t.status === 'running' ? 'Working' : t.status === 'waiting' ? 'Needs you' : t.status === 'failed' ? 'Stopped' : ''}</span>
                     <time className="mute small">{ago(t.last_at)}</time>
                   </a>

@@ -53,7 +53,7 @@ export function Meetings() {
       </div>
       {!q.data ? <Loading error={q.error} /> : !list.length ? (
         <Empty icon="calendar" title={tab === 'upcoming' ? 'No meetings coming up' : 'No past meetings'}
-          text={tab === 'upcoming' ? 'Add one here, or Tempo adds it when a clinic agrees a time by email. Tempo then writes prep notes and drafts a reminder the day before.' : 'Meetings that have happened show up here, with how they went.'}
+          text={tab === 'upcoming' ? 'Tempo adds them from replies.' : ''}
           action={tab === 'upcoming' ? <button className="btn" onClick={() => setAdding(true)}><Icon name="plus" />Add meeting</button> : undefined} />
       ) : (
         <div className="agenda">

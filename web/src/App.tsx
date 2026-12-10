@@ -119,7 +119,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
           <button className="icon-btn" onClick={() => setPicking((p) => !p)} aria-label="New chat" title="New chat (N)" aria-haspopup="menu" aria-expanded={picking}><Icon name="edit" /></button>
         </div>
         <div className="newchat-wrap"><AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} /></div>
-        <button className="search" onClick={() => setPalette(true)}><Icon name="search" /><span>Search</span><kbd>⌘K</kbd></button>
+        <button className="side-search" onClick={() => setPalette(true)}><Icon name="search" /><span>Search</span><kbd>⌘K</kbd></button>
         <nav className="nav" aria-label="Agents">
           {BILNIONS.map((b) => {
             const n = needs(home, b.kind)

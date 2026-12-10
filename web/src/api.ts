@@ -139,6 +139,13 @@ export async function sendNote(runId: number, text: string): Promise<boolean> {
   return r.queued
 }
 
+// What to call a run in a list: a scheduled run's ask is the agent's standing
+// instructions, so it is named for what it is; an asked run by its first line.
+export function runTitle(r: { ask: string; trigger?: string }): string {
+  if (r.trigger === 'schedule') return 'Scheduled run'
+  return r.ask.split('\n\n<<file ')[0].split('\n')[0].trim()
+}
+
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
 // What the server says the run is doing now (used when a stream breaks mid-turn).
 async function statusOf(id: number): Promise<string> {
