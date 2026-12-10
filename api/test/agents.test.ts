@@ -833,7 +833,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Follow-up templates', 'bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Merchant content playbook', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Merchant-first pitch', 'dome:Outreach templates', 'dome:Prospecting', 'all:Natural writing', 'all:Zome thesis and how to decide'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Follow-up templates', 'bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Merchant content playbook', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Merchant-first pitch', 'dome:Outreach templates', 'dome:Prospecting', 'all:Natural writing', 'all:What Zome offers merchants', 'all:Zome thesis and how to decide'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)
@@ -1353,9 +1353,9 @@ describe('skills load on demand', () => {
     await execute(d, 'zome', await startRun(d, 'zome', 'dome', 'Write to Cedarcare', 'ask'))
     const first = chats(net)[0].body.messages[0].content
     expect(first).toContain('- Outreach templates:')
-    expect(first).not.toContain('Version A, clinics with HMO patients') // the full text is not in every request
+    expect(first).not.toContain('Version A, busy clinics and labs') // the full text is not in every request
     const tool = chats(net).at(-1)!.body.messages.find((m: any) => m.role === 'tool').content
-    expect(tool).toContain('Version A, clinics with HMO patients')
+    expect(tool).toContain('Version A, busy clinics and labs')
   })
 })
 
