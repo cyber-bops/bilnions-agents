@@ -4,6 +4,7 @@ import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
 import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
 import { ApprovalItem } from './Approval'
+import { QuestionCard } from './Question'
 import { Md, plain } from './Md'
 import { toast } from './ui'
 
@@ -289,6 +290,7 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
       </div>
       <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
       <Work r={r} live={live} pending={pending} />
+      {(r.questions ?? []).map((q) => <QuestionCard key={q.id} q={q} kind={r.kind} onDone={onChange} />)}
       {(r.notes ?? []).length > 0 && (
         <ul className="notes" aria-label="Your messages while it worked">
           {r.notes!.map((n) => <li key={n.id} className={n.taken_at ? 'read' : ''}><span className="me">Y</span><p>{n.text}</p><span className="mute small">{n.taken_at ? 'Read' : 'Reads it next step'}</span></li>)}

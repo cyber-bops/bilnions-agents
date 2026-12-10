@@ -1,3 +1,4 @@
+import * as decisions from './decisions'
 import { writeMemory } from './agent-memory'
 import type { Deps } from './env'
 import { Cancelled, isActive } from './cancel'
@@ -761,6 +762,24 @@ const zomeMoneyChecks: Tool = {
   async run(c, a) { return zome.moneyChecks(c.d, Math.min(Math.max(Number(a.days) || 14, 1), 31)) },
 }
 
+// A judgment call only the person can make: asked once, with a recommendation;
+// the answer is kept for every later run.
+const askOwner: Tool = {
+  spec: fn('ask_owner', 'Ask the person to decide something only they can decide (a choice of tone, target, scope, or whether to do something), with your recommendation. Their answer is kept, so never ask what is already in your decisions. Do not ask for facts you can look up, or for approval of drafts (drafts already wait for approval). After asking, carry on with whatever does not depend on the answer.', {
+    question: str('The decision, as one short question'),
+    options: { type: 'array', items: { type: 'string' }, description: 'Two to four choices, recommended first' },
+    recommendation: str('What you would pick'),
+    why: str('Why, in one sentence, with the evidence'),
+  }, ['question', 'recommendation']),
+  icon: 'help', step: (a) => `Asked you: ${String(a.question ?? '').slice(0, 140)}`,
+  async run(c, a) {
+    const r = await decisions.ask(c.d, c.ws, c.kind, c.runId, { question: String(a.question ?? ''), options: Array.isArray(a.options) ? a.options : [], recommendation: a.recommendation, why: a.why })
+    if ('error' in r) return r.error
+    if ('already' in r) return `The person already decided this: ${r.already.answer}. Follow it.`
+    return 'Asked. The question is shown to the person with your recommendation. Do not wait for the answer: carry on with what does not depend on it. If everything depends on it, finish now and say in one line that you need their answer to go on; their answer will start you again.'
+  },
+}
+
 const note: Tool = {
   spec: fn('note', 'Record a short finding or a step you took, so the person can follow your work.', { text: str('One line') }, ['text']),
   icon: 'file', step: (a) => String(a.text).slice(0, 160),
@@ -867,11 +886,11 @@ const readWorkflow: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, note],
-  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, note],
-  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, readWorkflow, updatePlan, remember, note],
-  capsule: [draftPost, searchWeb, readWebsite, readSkill, readWorkflow, updatePlan, remember, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  capsule: [draftPost, searchWeb, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
 }
 
 // Said to an agent whose data is not connected, so it says so rather than guess.

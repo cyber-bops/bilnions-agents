@@ -1,3 +1,4 @@
+import * as decisions from './decisions'
 import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import type { Deps, Env } from './env'
@@ -227,6 +228,23 @@ export function makeApi(w: Wiring) {
     return c.json(n ? { queued: true, id: Number(n.id) } : { queued: false })
   })
 
+  // Judgment calls the agents asked, and the answers they keep
+  app.get('/decisions', async (c) => c.json(await c.get('d').sql(
+    `select id, kind, question, options, recommendation, why, answer, run_id, created_at, answered_at from decisions
+      where workspace_id = $1 and retired_at is null order by (answer is null) desc, coalesce(answered_at, created_at) desc limit 200`, [ws(c)])))
+  app.post('/decisions/:id/answer', async (c) => {
+    const b = await c.req.json().catch(() => ({}))
+    const r = await decisions.answer(c.get('d'), ws(c), Number(c.req.param('id')), String(b.answer ?? ''), { everyone: !!b.everyone })
+    if ('error' in r) return c.json({ error: r.error }, r.status as 400 | 404)
+    return c.json({ ok: true, delivered: r.delivered })
+  })
+  // no longer applies: the agents stop following it (kept for the record)
+  app.post('/decisions/:id/retire', async (c) => {
+    const d = c.get('d')
+    const [r] = await d.sql(`update decisions set retired_at = $3 where workspace_id = $1 and id = $2 and retired_at is null returning id`, [ws(c), Number(c.req.param('id')), d.now()])
+    return r ? c.json({ ok: true }) : c.json({ error: 'No such decision.' }, 404)
+  })
+
   // A failed run stays on the agent's badge until it is tried again, answered
   // in the same conversation, or dismissed here (kept as a step, so the run
   // itself is unchanged).
@@ -276,15 +294,17 @@ export function makeApi(w: Wiring) {
     // The dashboard asks for this every 3s while a run works. Two queries per run in the
     // conversation meant 13+ database round trips a poll for a six-run thread.
     const ids = runs.map((r) => Number(r.id))
-    const [steps, approvals, notes] = await Promise.all([
+    const [steps, approvals, notes, questions] = await Promise.all([
       d.sql<Record<string, any>>(`select run_id, icon, text, state, created_at from steps where run_id = any($1::bigint[]) order by id`, [ids]),
       d.sql<Record<string, any>>(`select id, run_id, kind, type, title, detail, payload, status, error, delivery_state, provider_message_id from approvals where run_id = any($1::bigint[]) order by id`, [ids]),
       d.sql<Record<string, any>>(`select id, run_id, text, created_at, taken_at from run_notes where workspace_id = $2 and run_id = any($1::bigint[]) order by id`, [ids, ws(c)]),
+      d.sql<Record<string, any>>(`select id, run_id, kind, question, options, recommendation, why, answer, answered_at from decisions where workspace_id = $2 and run_id = any($1::bigint[]) and retired_at is null order by id`, [ids, ws(c)]),
     ])
     for (const r of runs) {
       r.steps = steps.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => rest)
       r.approvals = approvals.filter((x) => Number(x.run_id) === Number(r.id))
       r.notes = notes.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => ({ ...rest, id: Number(rest.id) }))
+      r.questions = questions.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => ({ ...rest, id: Number(rest.id) }))
     }
     return c.json({ thread_id: Number(one.thread_id), runs })
   })

@@ -1089,3 +1089,29 @@ button.tline-row:hover { background: var(--wash); }
 .q-key i { width: 10px; height: 10px; border-radius: 3px; margin-left: 8px; }
 .q-key i:first-child { margin-left: 0; }
 .empty-note { margin: 8px 0 0; }
+
+/* a judgment call an agent asked you to make */
+.question { margin: 4px 0 18px 28px; padding: 14px 16px; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow), inset 0 0 0 1px var(--rule), inset 3px 0 0 var(--a); display: grid; gap: 10px; max-width: 620px; }
+.sec .question { margin-left: 0; }
+.question header { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--a-ink); }
+.q-text { margin: 0; font-size: 15.5px; font-weight: 600; line-height: 1.4; }
+.q-why { margin: -4px 0 0; font-size: 13.5px; color: var(--ink-3); line-height: 1.5; }
+.q-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.q-opt { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; font: inherit; font-size: 14px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--rule); cursor: pointer; transition: box-shadow .15s, background .15s; }
+.q-opt:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.q-opt.rec { box-shadow: inset 0 0 0 1.5px var(--a); background: var(--a-tint); }
+.q-opt em { font-style: normal; font-size: 10.5px; font-weight: 600; letter-spacing: .03em; color: var(--a-ink); }
+.q-own { display: flex; gap: 8px; }
+.q-own input { flex: 1; min-width: 0; }
+.q-all { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.q-all input { accent-color: var(--ink); }
+.q-note { margin: 0; font-size: 12px; color: var(--ink-3); }
+.question.answered { display: flex; align-items: flex-start; gap: 8px; padding: 10px 14px; box-shadow: inset 0 0 0 1px var(--rule); font-size: 14px; }
+.question.answered p { margin: 0; }
+.question.answered .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--ink); }
+.dec-q { margin: 0; font-size: 14px; color: var(--ink-2); }
+.dec-a { margin: 2px 0; display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; }
+.dec-a .ic { width: 14px; height: 14px; }
+@media (max-width: 640px) { .question { margin-left: 0; } .q-own { flex-direction: column; } }
+.q-own input { border: 0; border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 14px; background: var(--hover); color: var(--ink); outline: none; }
+.q-own input:focus { box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--paper); }

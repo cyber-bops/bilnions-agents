@@ -15,6 +15,7 @@ contract.
 | File | Status | Holds |
 |---|---|---|
 | [company.md](company.md) | present | Zome, products, audiences, positioning, operating context |
+| [thesis.md](thesis.md) | present | Why Zome exists, principles, how progress is measured, the six-question decision test |
 | [voice.md](voice.md) | present | Writing rules for email, posts, reports, and plain language |
 | [governance.md](governance.md) | present | Safety, permissions, approvals, do-not-contact, retention, verification |
 | [context-policy.md](context-policy.md) | present | Context categories, precedence, budgets, assembly, recording |

@@ -21,6 +21,7 @@ import { claimEffect, UNGUARDED, type Claim } from './effect-guard'
 import { ensureRunTask, syncPlan, closeRunTask, cancelRunTask, noteUnknownOutcome } from './run-task'
 import { writeMemory } from './agent-memory'
 import { runReport } from './discovery'
+import { decisionsFor } from './decisions'
 
 // A run is one ask in a conversation. It advances one turn at a time: each
 // turn is one model reply plus the tools it called, saved before the next
@@ -71,6 +72,7 @@ async function system(d: Deps, ws: string, a: AgentRow): Promise<string> {
     // reads the whole skill with read_skill when it gets to that kind of work
     skills.length ? `Your skills (read the whole skill with read_skill before the work it covers, e.g. before writing any email or post, or before prospecting; then follow it):\n${skills.map((s) => `- ${s.name}: ${skillGist(s.instructions)}`).join('\n')}` : '',
     mem.length ? `What you remember:\n${mem.map((m) => `- ${m.text.slice(0, 220)}`).join('\n')}` : '',
+    await decisionsFor(d, ws, a.kind),
     await editedExamples(d, ws, a.kind),
     goals.length ? `Goals you are working towards (keep them in mind and say how your work moves them):\n${goals.map((g) => `- ${g.kind ? '' : 'Company: '}${goalLine(g)}`).join('\n')}` : '',
   ].filter(Boolean).join('\n\n')

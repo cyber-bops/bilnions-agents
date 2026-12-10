@@ -29,7 +29,7 @@ export const TOOL_POLICY: Readonly<Record<string, ToolPolicy>> = {
   // Never retried: it advances stored work, and the job's own lease already prevents a double run.
   check_discovery: { ...READ(60_000), retryable: false }, zome_businesses: READ(), zome_overview: READ(), zome_money: READ(), zome_money_checks: READ(),
   save_contact: WRITE(), verify_contact: WRITE(30_000), add_meeting: WRITE(), update_meeting: WRITE(), save_prep: WRITE(),
-  update_plan: WRITE(5_000), remember: WRITE(5_000), note: WRITE(5_000), start_discovery: WRITE(60_000),
+  update_plan: WRITE(5_000), remember: WRITE(5_000), ask_owner: WRITE(5_000), note: WRITE(5_000), start_discovery: WRITE(60_000),
   draft_email: DRAFT(), draft_team_email: DRAFT(), draft_post: DRAFT(), draft_meeting_email: DRAFT(),
 }
 

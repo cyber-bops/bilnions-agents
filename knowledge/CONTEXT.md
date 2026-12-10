@@ -11,6 +11,7 @@ material. They are not workflow contracts and not runtime state.
 | [schema.md](schema.md) | present | Note types, required sections, naming, source rules |
 | [healthcare.md](healthcare.md) | present | Clinics, hospitals, pharmacies, HMOs, NHIA, claims, operations |
 | [lagos-areas.md](lagos-areas.md) | present | Districts and neighbourhoods used in discovery |
+| [merchant-gtm-playbook.md](merchant-gtm-playbook.md) | present | Merchant-first sales loop, corridors, audiences, social rhythm, cited figures |
 
 Both notes are `draft`: the facts are sourced, but the open questions and
 current-rule checks remain before they are treated as reviewed.

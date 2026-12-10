@@ -4,8 +4,9 @@ import { CONFIG } from './config'
 import { Icon } from './icons'
 import { Dot } from './AgentScreen'
 import { ApprovalItem } from './Approval'
+import { QuestionCard } from './Question'
 import { toast } from './ui'
-import { api, useApi, dismissRun, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory, type Goal } from './api'
+import { api, useApi, dismissRun, useHome, refreshHome, ago, took, type AgentRow, type Approval, type RunRow, type Contact, type Message, type SkillRow, type ConnectorRow, type Memory, type Goal, type Question } from './api'
 
 // Every page but an agent's workspace, each reading the API. Nothing here is
 // made up: until something happens, a page says so.
@@ -811,6 +812,8 @@ function Goals() {
 export function Knowledge() {
   const settings = useApi<{ brief: string }>('/settings')
   const mem = useApi<Memory[]>('/memories')
+  const decs = useApi<Question[]>('/decisions')
+  const retire = async (q: Question) => { await api(`/decisions/${q.id}/retire`, { body: {} }).catch(() => {}); decs.reload(); toast('The agents will no longer follow this') }
   const [brief, setBrief] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [kind, setKind] = useState<Kind | ''>('')
@@ -837,6 +840,29 @@ export function Knowledge() {
             <div className="row-actions">{msg && <span className="note">{msg}</span>}<span className="grow" /><button className="btn primary" disabled={brief === null || brief === settings.data.brief} onClick={saveBrief}>Save brief</button></div>
           </>
         )}
+      </section>
+      <section className="sec">
+        <div className="block-head"><h2>Decisions</h2><span className="mute small">Calls you made when an agent asked. They follow these and never ask again</span></div>
+        {!decs.data ? <Loading error={decs.error} /> : decs.data.length ? (
+          <>
+            {decs.data.filter((q) => !q.answer).map((q) => <QuestionCard key={q.id} q={q} kind={(q.kind ?? 'dome') as Kind} onDone={decs.reload} />)}
+            {decs.data.some((q) => q.answer) && (
+              <ul className="list mem">
+                {decs.data.filter((q) => q.answer).map((q) => (
+                  <li key={q.id}>
+                    <span className="who-tag">{q.kind ? <><Bilnion agent={agent(q.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(q.kind).name}</> : 'Every agent'}</span>
+                    <div className="grow">
+                      <p className="dec-q">{q.question}</p>
+                      <p className="dec-a"><Icon name="check" />{q.answer}</p>
+                      <span className="mute">{q.answered_at ? `Decided ${ago(q.answered_at)}` : ''}</span>
+                    </div>
+                    <button className="btn ghost x" onClick={() => retire(q)} aria-label="No longer applies" title="No longer applies"><Icon name="x" /></button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : <Empty icon="help" title="No decisions yet" text="When an agent reaches a choice only you can make, it asks once with a recommendation. Your answers are kept here." />}
       </section>
       <section className="sec">
         <div className="block-head"><h2>Memory</h2><span className="mute small">{mem.data ? `${mem.data.length} ${mem.data.length === 1 ? 'fact' : 'facts'}` : ''}</span></div>
