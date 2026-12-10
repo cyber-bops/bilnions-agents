@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, dismissRun, driveRun, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
+import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
 import { ApprovalItem } from './Approval'
 import { Md, plain } from './Md'
 import { toast } from './ui'
@@ -254,6 +254,11 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
       </div>
       <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
       <Work r={r} live={live} pending={pending} />
+      {(r.notes ?? []).length > 0 && (
+        <ul className="notes" aria-label="Your messages while it worked">
+          {r.notes!.map((n) => <li key={n.id} className={n.taken_at ? 'read' : ''}><span className="me">Y</span><p>{n.text}</p><span className="mute small">{n.taken_at ? 'Read' : 'Reads it next step'}</span></li>)}
+        </ul>
+      )}
       {(r.status === 'failed' || r.status === 'stopped') && (
         <div className="failed-box" role="alert">
           <p className={r.status === 'failed' ? 'err' : 'mute'}>{r.status === 'stopped' ? 'You stopped this run.' : `This run stopped: ${r.error}`}</p>
@@ -348,11 +353,20 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const picker = useRef<HTMLInputElement>(null)
   const send = async (text: string, attach: { name: string; text: string }[] = []) => {
     if (!text.trim()) return
+    // while it works, a message goes to the running agent, which reads it before its next step
+    if (live && last && !attach.length) {
+      setErr(null); setAsk('')
+      try { if (await sendNote(last.id, text.trim())) { thread.reload(); return } }
+      catch (e) { setErr((e as Error).message); setAsk(text); return }
+      // it finished in the meantime: send it as a new message below
+    }
     setSending(true); setErr(null)
     setOutbox({ text, files: attach.map((f) => f.name), after: last?.id ?? 0 })
     setAsk(''); setFiles([])
     try {
       const r = await api<{ id: number; resumed?: boolean }>(`/agents/${kind}/runs`, { body: { ask: text, files: attach, thread: thread.data?.thread_id ?? null } })
+      // start at once, without waiting for the page to notice the new run
+      driveRun(r.id)
       // it picked up the run that stopped, so no new message appears
       if (r.resumed) { setOutbox(null); toast('Picking up where it stopped') }
       const to = `#/agent/${slug}/${thread.data?.thread_id ?? r.id}`
@@ -489,17 +503,16 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
         )}
         <div ref={end} className="thread-end" />
 
-        <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!live) send(ask, files) }}>
+        <form className="composer" onSubmit={(e) => { e.preventDefault(); send(ask, live ? [] : files) }}>
           {files.length > 0 && <div className="file-chips in-composer">{files.map((f, i) => <span key={i} className="file-chip"><Icon name="file" />{f.name}<button type="button" onClick={() => setFiles((x) => x.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}><Icon name="x" /></button></span>)}</div>}
           <div className="composer-row">
             <input ref={picker} type="file" accept=".csv,.txt,.md,.json,.tsv,text/*" multiple hidden onChange={(e) => attach(e.target.files)} />
             <button type="button" className="attach" onClick={() => picker.current?.click()} disabled={live || files.length >= 3} aria-label="Attach a file" title="Attach a text or CSV file"><Icon name="clip" /></button>
             <textarea ref={input} rows={1} value={ask} onChange={(e) => { setAsk(e.target.value); grow(e.target) }} aria-label={`Message ${a.name}`} disabled={sending}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!live) send(ask, files) } }}
-              placeholder={live ? `${a.name} is working… you can type your next message` : fresh ? `Ask ${a.name} to do something…` : `Reply to ${a.name}…`} />
-            {live
-              ? <button type="button" className="send stop" onClick={stop} aria-label="Stop" title="Stop"><Icon name="stop" /></button>
-              : <button className="send" disabled={sending || !ask.trim()} aria-label="Send"><Icon name="up" /></button>}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(ask, live ? [] : files) } }}
+              placeholder={live ? `Tell ${a.name} something while it works…` : fresh ? `Ask ${a.name} to do something…` : `Reply to ${a.name}…`} />
+            {live && <button type="button" className="send stop" onClick={stop} aria-label="Stop" title="Stop"><Icon name="stop" /></button>}
+            {(!live || ask.trim()) && <button className="send" disabled={sending || !ask.trim()} aria-label={live ? `Send to ${a.name} while it works` : 'Send'} title={live ? 'It reads this before its next step' : undefined}><Icon name="up" /></button>}
           </div>
         </form>
         {(err || saveErr) && <p className="err composer-err" role="alert">{err ?? saveErr}</p>}

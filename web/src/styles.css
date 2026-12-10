@@ -179,6 +179,12 @@ kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--ink-3); bo
 .by .small { font-size: 12px; color: var(--ink-3); margin-left: 2px; }
 .me { width: 20px; height: 20px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 10px; font-weight: 600; display: grid; place-items: center; }
 .ask { margin: 8px 0 28px 28px; background: var(--hover); border-radius: 12px; padding: 11px 14px; font-size: 15px; line-height: 1.55; max-width: 520px; }
+/* messages sent while the agent worked */
+.notes { list-style: none; margin: 4px 0 18px 28px; padding: 0; display: grid; gap: 8px; }
+.notes li { display: grid; grid-template-columns: 20px 1fr; column-gap: 8px; align-items: start; animation: step .3s var(--ease) both; }
+.notes p { margin: 0; background: var(--hover); border-radius: 12px; padding: 8px 12px; font-size: 14px; line-height: 1.5; max-width: 480px; justify-self: start; }
+.notes .small { grid-column: 2; font-size: 11px; margin-top: 3px; }
+.notes li:not(.read) p { box-shadow: inset 0 0 0 1px var(--rule); background: var(--paper); }
 .steps { list-style: none; margin: 10px 0 20px 9px; padding: 0 0 0 19px; display: grid; gap: 0; border-left: 1px solid var(--rule); }
 .steps li { position: relative; display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 14px; color: var(--ink-2); animation: step .4s var(--ease) both; }
 @keyframes step { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }

@@ -202,7 +202,7 @@ export function makeApi(w: Wiring) {
       const ping = setInterval(() => send('ping', '1'), 10_000)
       try {
         // the turn is registered with the Worker so it finishes even if the tab closes mid-way
-        const turn = advance(d, w, id, (t) => send('text', JSON.stringify(t)))
+        const turn = advance(d, w, id, (t) => send('text', JSON.stringify(t)), () => send('step', '1'))
         void later(c, turn.catch(() => {}))
         const status = await turn
         await chain
@@ -211,6 +211,20 @@ export function makeApi(w: Wiring) {
         await chain
       } finally { clearInterval(ping) }
     })
+  })
+
+  // A message sent while the agent is working: it reads it before its next step.
+  // queued: false means the run is no longer working, so the screen sends it as a new message.
+  app.post('/runs/:id/note', async (c) => {
+    const d = c.get('d'), w = ws(c), id = Number(c.req.param('id'))
+    const b = await c.req.json().catch(() => ({}))
+    const text = String(b.text ?? '').trim().slice(0, 2000)
+    if (!text) return c.json({ error: 'Say something first.' }, 400)
+    const [n] = await d.sql<{ id: number }>(
+      `insert into run_notes (workspace_id, run_id, text, created_at)
+       select $1, $2, $3, $4 where exists (select 1 from runs where workspace_id = $1 and id = $2 and status = 'running')
+       returning id`, [w, id, text, d.now()])
+    return c.json(n ? { queued: true, id: Number(n.id) } : { queued: false })
   })
 
   // A failed run stays on the agent's badge until it is tried again, answered
@@ -262,13 +276,15 @@ export function makeApi(w: Wiring) {
     // The dashboard asks for this every 3s while a run works. Two queries per run in the
     // conversation meant 13+ database round trips a poll for a six-run thread.
     const ids = runs.map((r) => Number(r.id))
-    const [steps, approvals] = await Promise.all([
+    const [steps, approvals, notes] = await Promise.all([
       d.sql<Record<string, any>>(`select run_id, icon, text, state, created_at from steps where run_id = any($1::bigint[]) order by id`, [ids]),
       d.sql<Record<string, any>>(`select id, run_id, kind, type, title, detail, payload, status, error, delivery_state, provider_message_id from approvals where run_id = any($1::bigint[]) order by id`, [ids]),
+      d.sql<Record<string, any>>(`select id, run_id, text, created_at, taken_at from run_notes where workspace_id = $2 and run_id = any($1::bigint[]) order by id`, [ids, ws(c)]),
     ])
     for (const r of runs) {
       r.steps = steps.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => rest)
       r.approvals = approvals.filter((x) => Number(x.run_id) === Number(r.id))
+      r.notes = notes.filter((x) => Number(x.run_id) === Number(r.id)).map(({ run_id: _r, ...rest }) => ({ ...rest, id: Number(rest.id) }))
     }
     return c.json({ thread_id: Number(one.thread_id), runs })
   })

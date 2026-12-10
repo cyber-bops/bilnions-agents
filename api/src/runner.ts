@@ -224,12 +224,30 @@ export async function resumeRun(d: Deps, ws: string, runId: number): Promise<boo
 export const FOLLOW_ON = /^(continue|carry on|go on|go ahead|proceed|keep going|try again|retry|resume|pick up where you (left off|stopped)|yes( please)?|yeah|yep|ok(ay)?|sure|do it|do that|please do|carry on with the plan.*|carry on from where you stopped.*)[.!\s]*$/i
 
 // One turn. Returns the run's status afterwards.
-export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void): Promise<string> {
+// onStep fires as each step is recorded, so a screen can show it the moment it happens.
+export async function advance(d: Deps, ws: string, runId: number, onText?: (t: string) => void, onStep?: () => void): Promise<string> {
   const turn: { stop?: () => void } = {}
-  try { return await advanceTurn(d, ws, runId, onText, turn) } finally { turn.stop?.() }
+  try { return await advanceTurn(d, ws, runId, onText, turn, onStep) } finally { turn.stop?.() }
 }
 
-async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: string) => void) | undefined, turn: { stop?: () => void }): Promise<string> {
+// Messages the person sent while the run was working, oldest first. Taken once.
+async function takeNotes(d: Deps, ws: string, runId: number): Promise<{ id: number; text: string }[]> {
+  const rows = await d.sql<{ id: number; text: string }>(
+    `update run_notes set taken_at = $3 where workspace_id = $1 and run_id = $2 and taken_at is null returning id, text`, [ws, runId, d.now()])
+  return rows.map((r) => ({ id: Number(r.id), text: r.text })).sort((a, b) => a.id - b.id)
+}
+
+// A note that arrived after the run's last turn is not lost: it starts the next
+// run in the same conversation, as if the person had sent it then.
+async function followUpNotes(d: Deps, ws: string, runId: number): Promise<number | null> {
+  const notes = await takeNotes(d, ws, runId)
+  if (!notes.length) return null
+  const [r] = await d.sql<{ kind: string }>(`select kind from runs where workspace_id = $1 and id = $2`, [ws, runId])
+  if (!r) return null
+  return startRun(d, ws, r.kind, notes.map((n) => n.text).join('\n\n').slice(0, 4000), 'ask', runId)
+}
+
+async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: string) => void) | undefined, turn: { stop?: () => void }, onStep?: () => void): Promise<string> {
   const now = d.now()
   const [run] = await d.sql<RunState>(
     `update runs r
@@ -253,7 +271,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
        select $1, $2, $3, $4, $5
         where exists (select 1 from runs where id = $1 and attempt = $5)
        returning id`, [runId, icon, text, state, run.attempt])
-    if (rows.length) await recordEvent(d, ws, runId, 'activity', { icon, text, state }, { turn: run.turns, attempt: run.attempt })
+    if (rows.length) { await recordEvent(d, ws, runId, 'activity', { icon, text, state }, { turn: run.turns, attempt: run.attempt }); onStep?.() }
     return rows
   }
   let tin = Number(run.tokens_in), tout = Number(run.tokens_out)
@@ -264,6 +282,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     await finish(d, ws, runId, run.attempt, 'done', `**Paused:** ${message}`, tin, tout)
     return 'done'
   }
+  let noteIds: number[] = []
   try {
     const [a] = await d.sql<AgentRow>(AGENT, [ws, run.kind])
     const tools = TOOLS[a.kind] ?? []
@@ -333,6 +352,11 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     if (!run.messages && plan) {
       msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
     }
+    // What the person said while the agent worked is read now, before the next model call.
+    const notes = await takeNotes(d, ws, runId)
+    noteIds = notes.map((n) => n.id)
+    for (const n of notes) msgs.push({ role: 'user', content: `While you were working, the person added: ${n.text}\nTake this into account from now on. If it changes the task, change your plan; if it asks a question, answer it briefly and carry on.` })
+    if (notes.length) await step('inbox', notes.length === 1 ? `Read your message: "${notes[0].text.replace(/\s+/g, ' ').slice(0, 90)}"` : `Read your ${notes.length} messages`)
     // Stage 3: the plan becomes durable task state (steps, dependencies, deadline from the run budget)
     if (!run.messages && plan) await ensureRunTask(d, ws, runId, plan, budget.max_wall_seconds, run.started_at)
     let toolCallsUsed = Number(run.tool_calls_used) || 0
@@ -499,6 +523,8 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       // a pause: keep what was done, try again after the wait (browser or cron).
       // Down: every ready model is failing right now, so give them a minute.
       const wait = e instanceof Busy ? e.waitSec : 60
+      // this turn's messages are not saved, so the notes it read are read again next turn
+      if (noteIds.length) await d.sql(`update run_notes set taken_at = null where workspace_id = $1 and id = any($2::bigint[])`, [ws, noteIds])
       const saved = await d.sql(
         `update runs set lock_until = $2, tokens_in = $3, tokens_out = $4, heartbeat_at = $5, touched_at = $5
           where workspace_id = $6 and id = $1 and status = 'running' and attempt = $7 returning id`,
@@ -526,7 +552,10 @@ async function finish(d: Deps, ws: string, runId: number, attempt: number, statu
             messages = null, lock_until = null, heartbeat_at = null
       where workspace_id = $7 and id = $1 and status = 'running' and attempt = $8 returning id`,
     [runId, status, answer, tin, tout, d.now(), ws, attempt])
-  if (rows.length) { await recordEvent(d, ws, runId, 'status', { from: 'running', to: status }, { attempt }); await closeRunTask(d, ws, runId, status) }
+  if (rows.length) {
+    await recordEvent(d, ws, runId, 'status', { from: 'running', to: status }, { attempt }); await closeRunTask(d, ws, runId, status)
+    await followUpNotes(d, ws, runId).catch((e) => console.error('follow-up from notes failed', (e as Error).message))
+  }
   return rows.length > 0
 }
 

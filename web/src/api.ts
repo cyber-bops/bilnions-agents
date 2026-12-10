@@ -124,10 +124,19 @@ async function readTurn(id: number, body: ReadableStream<Uint8Array>, alive: () 
       try {
         if (ev === 'text') { text += JSON.parse(data); setText(id, text) }
         if (ev === 'done') done = JSON.parse(data)
+        // a step was recorded: show it now, not at the end of the turn
+        if (ev === 'step') tickSubs.forEach((f) => f(id, false))
       } catch { /* a broken event: skip it */ }
     }
   }
   return done
+}
+
+// A message for an agent that is working: it reads it before its next step.
+// false: the run has finished, so send it as a new message instead.
+export async function sendNote(runId: number, text: string): Promise<boolean> {
+  const r = await api<{ queued: boolean }>(`/runs/${runId}/note`, { body: { text } })
+  return r.queued
 }
 
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
@@ -179,7 +188,8 @@ export type ThreadRow = { id: number; kind: Kind; trigger: string; ask: string; 
 export type Memory = { id: number; kind: Kind | null; text: string; run_id: number | null; created_at: string }
 export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
 export type Goal = { id: number; kind: Kind | null; title: string; metric: string; target: number; progress: number; due: string | null; done: boolean; current: number }
-export type RunDetail = RunRow & { plan: { goal: string; done_when: string; steps: PlanStep[] } | null; review: { verdict: string; notes: string[]; fixed: number } | null; rating: number | null; rating_note: string | null; ran_out?: boolean; answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
+export type RunNote = { id: number; text: string; created_at: string; taken_at: string | null }
+export type RunDetail = RunRow & { notes?: RunNote[]; plan: { goal: string; done_when: string; steps: PlanStep[] } | null; review: { verdict: string; notes: string[]; fixed: number } | null; rating: number | null; rating_note: string | null; ran_out?: boolean; answer: string | null; error: string | null; steps: { icon: string; text: string; state: string; created_at: string }[]; approvals: Approval[] }
 export type Contact = { id: number; name: string | null; business: string; email: string | null; phone: string | null; area: string | null; website: string | null; stage: string; source: string; last_touch_at: string | null; created_at: string }
 export type Message = { id: number; direction: 'in' | 'out'; contact_id: number | null; business: string | null; from_addr: string; to_addr: string; subject: string; body: string; created_at: string }
 export type Meeting = { id: number; contact_id: number | null; business: string | null; email: string | null; title: string; starts_at: string; minutes: number; location: string | null; notes: string; prep: string | null; status: 'scheduled' | 'done' | 'cancelled' | 'no_show'; source: string; reminder_approval_id: number | null; followup_approval_id: number | null; created_at: string }
