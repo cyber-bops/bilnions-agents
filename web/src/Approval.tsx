@@ -13,11 +13,14 @@ export function ApprovalItem({ a, onDone, showAgent = true }: { a: Approval; onD
   const [busy, setBusy] = useState(false)
   const [subject, setSubject] = useState<string>(a.payload?.subject ?? '')
   const [body, setBody] = useState<string>(a.type === 'email' ? a.payload?.body ?? '' : a.payload?.text ?? '')
+  const [cc, setCc] = useState<string>((a.payload?.cc ?? []).join(', '))
+  const [bcc, setBcc] = useState<string>((a.payload?.bcc ?? []).join(', '))
+  const [copies, setCopies] = useState(!!(a.payload?.cc?.length || a.payload?.bcc?.length))
 
   const act = async (action: 'approve' | 'decline') => {
     setBusy(true); setError(null)
     const edited = a.type === 'email'
-      ? { ...(subject !== a.payload?.subject && { subject }), ...(body !== a.payload?.body && { body }) }
+      ? { ...(subject !== a.payload?.subject && { subject }), ...(body !== a.payload?.body && { body }), ...((cc.trim() || bcc.trim()) && { cc, bcc }) }
       : { ...(body !== a.payload?.text && { text: body }) }
     try {
       const r = await api<{ status: string }>(`/approvals/${a.id}/${action}`, { body: action === 'approve' ? edited : {} })
@@ -48,13 +51,14 @@ export function ApprovalItem({ a, onDone, showAgent = true }: { a: Approval; onD
         <div className="appr-body">
           {a.type === 'email' && (
             <>
-              <p className="meta"><span>To</span>{a.payload?.to}</p>
+              <p className="meta"><span>To</span>{a.payload?.to}{!copies && !a.payload?.internal && <button type="button" className="copies-btn" onClick={() => setCopies(true)}>Cc Bcc</button>}</p>
+              {copies && <label className="meta"><span>Cc</span><input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="Separate with commas" autoFocus /></label>}
+              {copies && <label className="meta"><span>Bcc</span><input value={bcc} onChange={(e) => setBcc(e.target.value)} /></label>}
               <label className="meta"><span>Subject</span><input value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
             </>
           )}
           {a.type === 'post' && <p className="meta"><span>Channel</span>{a.payload?.channel}</p>}
           <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={Math.min(14, Math.max(4, body.split('\n').length + 1))} aria-label="Draft" />
-          {a.type === 'email' && !a.payload?.internal && <p className="note">It goes out with Zome's links at the bottom. Replies come back to Mail.</p>}
           {a.type === 'post' && <p className="note">Approved posts are not published automatically yet: copy it to {a.payload?.channel} when you are ready.</p>}
         </div>
       )}

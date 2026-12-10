@@ -69,8 +69,10 @@ export async function decide(d: Deps, ws: string, id: number, userId: number | n
 }
 
 async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean, idempotencyKey: string | null): Promise<{ ok: true; providerId: string | null } | { ok: false; error: string; ambiguous?: boolean }> {
-  const p = a.payload as { contact_id: number | null; to: string; subject: string; body: string; internal?: boolean }
+  const p = a.payload as { contact_id: number | null; to: string; cc?: string[]; bcc?: string[]; subject: string; body: string; internal?: boolean }
   const to = String(p.to).toLowerCase()
+  const cc = (p.cc ?? []).map((x) => String(x).toLowerCase()).filter((x) => x !== to)
+  const bcc = (p.bcc ?? []).map((x) => String(x).toLowerCase()).filter((x) => x !== to)
   // to the team's own address: no stop line, no contact to update
   if (p.internal) {
     const team = [d.env.FORWARD_TO, ...d.env.ALLOWED_EMAILS.split(',')].map((x) => (x ?? '').trim().toLowerCase()).filter(Boolean)
@@ -92,18 +94,18 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean, idempo
       `select email, email_source, email_status from contacts where workspace_id = $1 and id = $2`, [ws, p.contact_id])
     if (!ct || !ct.email_source || ct.email_status !== 'verified' || (ct.email ?? '').toLowerCase() !== to) return { ok: false, error: HOLD }
   }
-  const [dnc] = await d.sql(`select 1 from do_not_contact where workspace_id = $1 and email = $2`, [ws, to])
-  if (dnc) return { ok: false, error: `${to} asked not to be contacted.` }
+  const blocked = await d.sql<{ email: string }>(`select email from do_not_contact where workspace_id = $1 and email = any($2::text[])`, [ws, [to, ...cc, ...bcc]])
+  if (blocked.length) return { ok: false, error: `${blocked[0].email} asked not to be contacted.` }
 
   const links = footerLinks(d.env)
   const body = `${p.body.trim()}\n\n${footerText(links)}`
   const dedupe = idempotencyKey ?? `approval:${a.id}`
   const [inserted] = await d.sql<{ id: number }>(
-    `insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body, dedupe_key, delivery_state)
-     values ($1, 'outreach', 'out', $2, $3, $4, $5, $6, $7, 'unknown')
+    `insert into messages (workspace_id, mailbox, direction, contact_id, from_addr, to_addr, subject, body, dedupe_key, delivery_state, cc, bcc)
+     values ($1, 'outreach', 'out', $2, $3, $4, $5, $6, $7, 'unknown', $8, $9)
      on conflict (workspace_id, dedupe_key) where dedupe_key is not null do nothing
      returning id`,
-    [ws, p.contact_id, d.env.FROM_ADDRESS, to, p.subject, p.body.trim(), dedupe])
+    [ws, p.contact_id, d.env.FROM_ADDRESS, to, p.subject, p.body.trim(), dedupe, cc, bcc])
   let messageId: number
   if (inserted) messageId = Number(inserted.id)
   else {
@@ -117,7 +119,7 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean, idempo
   const replyTo = `replies+${messageId}@${d.env.REPLY_DOMAIN}`
   try {
     const providerId = await send(d, {
-      from: d.env.FROM_ADDRESS, to, subject: p.subject, text: body, replyTo,
+      from: d.env.FROM_ADDRESS, to, cc, bcc, subject: p.subject, text: body, replyTo,
       html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env), links }),
     }, idempotencyKey)
     await d.sql(`update messages set provider_id = $2, delivery_state = 'sent', provider_status = 'accepted' where workspace_id = $3 and id = $1`, [messageId, providerId, ws])

@@ -1,7 +1,7 @@
 import type { Deps } from './env'
 
 // Sends through Resend's HTTP API. Returns Resend's id.
-export type Mail = { from: string; to: string; subject: string; text: string; html?: string; replyTo?: string; headers?: Record<string, string> }
+export type Mail = { from: string; to: string; cc?: string[]; bcc?: string[]; subject: string; text: string; html?: string; replyTo?: string; headers?: Record<string, string> }
 
 // A send failure. `ambiguous` means the request may have reached the provider
 // but no clear answer came back: the caller must not retry blindly.
@@ -23,7 +23,7 @@ export async function send(d: Deps, m: Mail, idempotencyKey?: string | null): Pr
     r = await d.fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ from: m.from, to: [m.to], subject: m.subject, text: m.text, html: m.html, reply_to: m.replyTo, headers: m.headers }),
+      body: JSON.stringify({ from: m.from, to: [m.to], ...(m.cc?.length && { cc: m.cc }), ...(m.bcc?.length && { bcc: m.bcc }), subject: m.subject, text: m.text, html: m.html, reply_to: m.replyTo, headers: m.headers }),
       signal: AbortSignal.timeout(30_000),
     })
   } catch (e) {

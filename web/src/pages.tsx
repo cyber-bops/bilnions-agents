@@ -220,24 +220,29 @@ function Composer({ to: to0 = '', subject: subject0 = '', replyTo, inline, onSen
   const [to, setTo] = useState(to0)
   const [subject, setSubject] = useState(subject0)
   const [body, setBody] = useState('')
+  const [cc, setCc] = useState('')
+  const [bcc, setBcc] = useState('')
+  const [copies, setCopies] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const sendIt = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setErr(null)
-    try { await api('/messages', { body: { to, subject, body, reply_to_id: replyTo ?? null } }); setBody(''); toast(`Sent to ${to}`); onSent() }
+    try { await api('/messages', { body: { to, cc, bcc, subject, body, reply_to_id: replyTo ?? null } }); setBody(''); setCc(''); setBcc(''); toast(`Sent to ${to}`); onSent() }
     catch (x) { setErr((x as Error).message) }
     setBusy(false)
   }
   return (
     <form className={inline ? 'mreply' : 'mcompose'} onSubmit={sendIt} onKeyDown={(e) => { if (e.key === 'Escape' && onClose) onClose() }}>
       {!inline && <header><b>New email</b><button type="button" className="btn ghost x" onClick={onClose} aria-label="Close"><Icon name="x" /></button></header>}
-      {!inline && <label className="mfield"><span>To</span><input type="email" required autoFocus value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@clinic.com" /></label>}
+      {!inline && <div className="mfield"><label htmlFor="mc-to">To</label><input id="mc-to" type="email" required autoFocus value={to} onChange={(e) => setTo(e.target.value)} placeholder="name@clinic.com" />{!copies && <button type="button" className="copies-btn" onClick={() => setCopies(true)}>Cc Bcc</button>}</div>}
+      {copies && <label className="mfield"><span>Cc</span><input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="Separate with commas" autoFocus /></label>}
+      {copies && <label className="mfield"><span>Bcc</span><input value={bcc} onChange={(e) => setBcc(e.target.value)} /></label>}
       {!inline && <label className="mfield"><span>Subject</span><input required value={subject} onChange={(e) => setSubject(e.target.value)} /></label>}
       <textarea required autoFocus={inline ? false : undefined} value={body} onChange={(e) => setBody(e.target.value)} rows={inline ? 4 : 10}
         placeholder={inline ? `Reply to ${to0}…` : 'Write your email…'} aria-label="Email" />
       {err && <p className="err" role="alert">{err}</p>}
       <footer>
-        <span className="mute small">From Bops from Zome · replies come back here</span>
+        {inline && !copies ? <button type="button" className="copies-btn" onClick={() => setCopies(true)}>Cc Bcc</button> : <span />}
         <button className="btn primary" disabled={busy || !body.trim()}>{busy ? 'Sending…' : 'Send'}<Icon name="up" /></button>
       </footer>
     </form>
@@ -305,7 +310,7 @@ export function Mail() {
                   <section key={m.id} className={`mmsg${m.id === sel.id ? ' cur' : ''}`}>
                     <header>
                       {m.direction === 'in' ? <Avatar name={nameOf(m)} /> : <span className="mavatar us" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="18" fill="#0A0A0B" /><rect x="21.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /><rect x="35.5" y="22" width="7" height="16" rx="3.5" fill="#fff" /></svg></span>}
-                      <span className="mfrom"><b>{m.direction === 'in' ? nameOf(m) : us}</b>{(m.direction === 'out' || m.business) && <span className="mute">{m.direction === 'in' ? m.from_addr : `to ${m.to_addr}`}</span>}</span>
+                      <span className="mfrom"><b>{m.direction === 'in' ? nameOf(m) : us}</b>{(m.direction === 'out' || m.business) && <span className="mute">{m.direction === 'in' ? m.from_addr : `to ${m.to_addr}${m.cc?.length ? ` · cc ${m.cc.join(', ')}` : ''}${m.bcc?.length ? ` · bcc ${m.bcc.join(', ')}` : ''}`}</span>}</span>
                       <time className="mute">{new Date(m.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
                     </header>
                     {m.subject !== sel.subject && <p className="msub2">{m.subject}</p>}

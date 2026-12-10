@@ -23,3 +23,16 @@ export function lagos(d: Date) {
 }
 
 export const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
+
+// Copy lists (cc, bcc): commas, semicolons or spaces between addresses.
+// Returns the clean list, or the first address that is not an address.
+export const MAX_COPIES = 10
+export function addressList(v: unknown): { ok: true; list: string[] } | { ok: false; bad: string } {
+  const raw = Array.isArray(v) ? v.map(String) : String(v ?? '').split(/[,;\s]+/)
+  const list: string[] = []
+  for (const x of raw.map((y) => y.trim().toLowerCase()).filter(Boolean)) {
+    if (!EMAIL_RE.test(x)) return { ok: false, bad: x }
+    if (!list.includes(x)) list.push(x)
+  }
+  return { ok: true, list: list.slice(0, MAX_COPIES) }
+}

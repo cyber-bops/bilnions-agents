@@ -1234,3 +1234,10 @@ button.tline-row:hover { background: var(--wash); }
 .clear b { font-size: 15px; font-weight: 600; }
 .clear-go { margin-left: auto; display: flex; gap: 8px; }
 @media (max-width: 760px) { .clear { flex-wrap: wrap; } .clear-go { margin-left: 0; width: 100%; } }
+
+/* Cc Bcc */
+.copies-btn { margin-left: auto; padding: 2px 6px; border-radius: 6px; font-size: 12.5px; color: var(--ink-3); flex: none; }
+.copies-btn:hover { color: var(--ink); background: var(--hover); }
+.mfield { display: flex; align-items: center; }
+.mfield > label { flex: none; width: 56px; font-size: 13px; color: var(--ink-3); }
+.appr-body .meta { display: flex; align-items: center; }

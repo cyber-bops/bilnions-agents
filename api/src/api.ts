@@ -10,7 +10,7 @@ import { MEETING_STATUS, MEETING_COLS, parseLagos, lagosMidnight, meetingsBetwee
 import { decide } from './approvals'
 import { parseSchedule } from './schedule'
 import { contactsFromCsv, type ContactIn } from './csv'
-import { EMAIL_RE } from './util'
+import { EMAIL_RE, addressList } from './util'
 import { listModels } from './groq'
 import { DASHBOARD_MODEL_IDS } from './model-registry'
 import { compose } from './compose'
@@ -345,6 +345,14 @@ export function makeApi(w: Wiring) {
     const b = await c.req.json().catch(() => ({}))
     const id = Number(c.req.param('id'))
     let edited = false
+    // copies on an email draft (cc, bcc): checked like the main address, not a change to learn from
+    if (c.req.param('action') === 'approve' && (b.cc !== undefined || b.bcc !== undefined)) {
+      const cc = addressList(b.cc), bcc = addressList(b.bcc)
+      if (!cc.ok) return c.json({ error: `${cc.bad} in Cc does not look like an email address.` }, 400)
+      if (!bcc.ok) return c.json({ error: `${bcc.bad} in Bcc does not look like an email address.` }, 400)
+      await d.sql(`update approvals set payload = payload || $3::jsonb where workspace_id = $1 and id = $2 and status = 'pending' and type = 'email'`,
+        [ws(c), id, JSON.stringify({ cc: cc.list, bcc: bcc.list })])
+    }
     if (c.req.param('action') === 'approve' && (b.subject || b.body || b.text)) {
       const [a] = await d.sql<{ payload: any; type: string }>(`select payload, type from approvals where workspace_id = $1 and id = $2 and status = 'pending'`, [ws(c), id])
       if (a) {
@@ -485,7 +493,7 @@ export function makeApi(w: Wiring) {
   // mail and briefings
   app.get('/messages', async (c) => {
     const rows = await c.get('d').sql(
-      `select m.id, m.direction, m.contact_id, c.business, m.reply_to_id, m.from_addr, m.to_addr, m.subject, m.body, m.created_at
+      `select m.id, m.direction, m.contact_id, c.business, m.reply_to_id, m.from_addr, m.to_addr, m.cc, m.bcc, m.subject, m.body, m.created_at
          from messages m left join contacts c on c.id = m.contact_id
         where m.workspace_id = $1 and ($2::text is null or m.direction = $2) and ($4::bigint is null or m.contact_id = $4) order by m.created_at desc limit $3`,
       [ws(c), c.req.query('direction') ?? null, num(c.req.query('limit'), 100, 500), c.req.query('contact_id') ? Number(c.req.query('contact_id')) : null])
@@ -494,7 +502,7 @@ export function makeApi(w: Wiring) {
   // write and send an email yourself (a new one, or a reply in a conversation)
   app.post('/messages', async (c) => {
     const b = await c.req.json().catch(() => ({}))
-    const r = await compose(c.get('d'), ws(c), { to: b.to, subject: b.subject, body: b.body, replyTo: b.reply_to_id ?? null })
+    const r = await compose(c.get('d'), ws(c), { to: b.to, cc: b.cc, bcc: b.bcc, subject: b.subject, body: b.body, replyTo: b.reply_to_id ?? null })
     return r.ok ? c.json({ id: r.id }, 201) : c.json({ error: r.error }, r.status)
   })
   app.get('/briefings', async (c) => {
