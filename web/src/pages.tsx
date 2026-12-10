@@ -68,12 +68,6 @@ export function Loading({ error }: { error?: string | null }) {
 
 const STATUS: Record<string, string> = { running: 'Working', waiting: 'Waiting for you', done: 'Done', failed: 'Failed' }
 
-// When a schedule next fires, in words (Lagos time).
-function nextRun(schedule: string, enabled: boolean): string {
-  if (!enabled) return 'Off'
-  if (schedule === 'Only when I ask') return 'When you ask'
-  return schedule.replace('Every day at', 'Daily ·').replace('Weekdays at', 'Weekdays ·').replace(/^(\w+)s at/, '$1s ·')
-}
 
 const greeting = () => {
   const h = Number(new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Africa/Lagos' }))

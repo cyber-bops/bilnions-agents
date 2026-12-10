@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bilnion, BILNIONS, type Kind } from './Bilnion'
+import { BILNIONS, type Kind } from './Bilnion'
 import { Icon } from './icons'
 import { api, refreshHome, type Question } from './api'
 import { toast } from './ui'

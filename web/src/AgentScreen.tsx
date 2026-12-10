@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, agentColor, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
-import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, useHome, needs, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow, type PlanStep } from './api'
+import { api, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
 import { ApprovalItem } from './Approval'
 import { QuestionCard } from './Question'
 import { Md, plain } from './Md'
@@ -165,7 +165,6 @@ const STARTERS: Record<Kind, string[]> = {
   capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
 }
 
-const STEP_ICON: Record<PlanStep['status'], string> = { todo: 'dot', doing: 'clock', done: 'check', skipped: 'x' }
 
 function Rating({ r, onChange }: { r: RunDetail; onChange: () => void }) {
   const [asking, setAsking] = useState(false)
@@ -242,7 +241,6 @@ function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: numb
   const plan = r.plan
   const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
   const steps = r.steps.filter((st) => !st.text.startsWith('Plan step ') && st.state !== 'dismissed')
-  const waiting = steps.filter((st) => st.state === 'waiting')
   const planCard = plan && <PlanCard plan={plan} live={live} started={r.started_at} finished={r.finished_at} kind={r.kind} />
   const list = (items: typeof steps) => (
     <ol className="steps">
@@ -264,7 +262,7 @@ function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: numb
   )
 }
 
-function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, onRetry, onEdit }: { r: RunDetail; a: (typeof BILNIONS)[number]; modelOf: (id?: string) => { label: string; name: string }; live: boolean; streamed: string; last: boolean; onChange: () => void; onContinue?: () => void; onRetry?: () => void; onEdit?: (text: string) => void }) {
+function RunView({ r, a, live, streamed, last, onChange, onContinue, onRetry, onEdit }: { r: RunDetail; a: (typeof BILNIONS)[number]; live: boolean; streamed: string; last: boolean; onChange: () => void; onContinue?: () => void; onRetry?: () => void; onEdit?: (text: string) => void }) {
   const pending = r.approvals.filter((x) => x.status === 'pending').length
   const left = r.plan ? r.plan.steps.length - r.plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length : 0
   const [why, setWhy] = useState(false)
@@ -371,8 +369,6 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     return onRunText((rid, t) => { if (rid === id) setStreamed(t) })
   }, [last?.id])
 
-  const home = useHome()
-  const need = needs(home, kind)
   const [ask, setAsk] = useState('')
   const [files, setFiles] = useState<{ name: string; text: string }[]>([])
   const [sending, setSending] = useState(false)
@@ -451,7 +447,6 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
     const t = window.setInterval(() => setMood(moods[n++ % moods.length]), 2600)
     return () => window.clearInterval(t)
   }, [kind, live])
-  const modelOf = (id?: string) => pretty(id ?? MODELS[0].id)
   const fresh = !current
   // the side panel folds away so the conversation can use the width; remembered per browser
   const [panel, setPanel] = useState(() => { try { return localStorage.getItem('bilnions.panel') === 'open' && window.innerWidth > 1100 } catch { return false } })
@@ -502,7 +497,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
 
         {runs.map((r, i) => {
           const isLast = i === runs.length - 1
-          return <RunView key={r.id} r={r} a={a} modelOf={modelOf} live={r.status === 'running'} streamed={isLast ? streamed : ''} last={isLast} onChange={() => { thread.reload(); refreshHome() }}
+          return <RunView key={r.id} r={r} a={a} live={r.status === 'running'} streamed={isLast ? streamed : ''} last={isLast} onChange={() => { thread.reload(); refreshHome() }}
             onContinue={isLast ? () => send('Carry on with the plan from where you stopped. Do the remaining steps.') : undefined}
             onRetry={isLast ? () => retry(r) : undefined} onEdit={isLast ? edit : undefined} />
         })}
