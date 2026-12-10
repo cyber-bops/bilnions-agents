@@ -76,6 +76,9 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   const [picking, setPicking] = useState(false)
   // on a phone the sidebar slides in; any navigation closes it
   const [side, setSide] = useState(false)
+  // the sidebar can shrink to icons; the choice is remembered on this device
+  const [slim, setSlim] = useState(() => { try { return localStorage.getItem('bilnions.slim') === '1' } catch { return false } })
+  const toggleSlim = () => setSlim((v) => { try { localStorage.setItem('bilnions.slim', v ? '0' : '1') } catch { /* private mode */ } return !v })
   useEffect(() => { const close = () => setSide(false); window.addEventListener('hashchange', close); return () => window.removeEventListener('hashchange', close) }, [])
   // ⌘K opens the switcher; N, outside a text box, starts a new chat
   useEffect(() => {
@@ -104,7 +107,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
 
   const running = (k: Kind) => (home?.recent ?? []).some((r) => r.kind === k && r.status === 'running')
   return (
-    <div className="shell">
+    <div className={`shell${slim ? ' slim' : ''}`}>
       {/* phones only: the crew across the top */}
       <header className="top">
         <div className="brand"><Logo /></div>
@@ -116,16 +119,17 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         <div className="side-head">
           <Logo /><span className="brand-name">Zome</span>
           <span className="grow" />
-          <button className="icon-btn" onClick={() => setPicking((p) => !p)} aria-label="New chat" title="New chat (N)" aria-haspopup="menu" aria-expanded={picking}><Icon name="edit" /></button>
+          <button className="icon-btn slim-btn" onClick={toggleSlim} aria-label={slim ? 'Expand sidebar' : 'Collapse sidebar'} title={slim ? 'Expand sidebar' : 'Collapse sidebar'} aria-pressed={slim}><Icon name="sidebar" /></button>
         </div>
         <div className="newchat-wrap"><AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} /></div>
-        <button className="side-search" onClick={() => setPalette(true)}><Icon name="search" /><span>Search</span><kbd>⌘K</kbd></button>
+        <button className="item side-new" onClick={() => setPicking((p) => !p)} title="New chat (N)" aria-haspopup="menu" aria-expanded={picking}><Icon name="plus" /><span className="lbl">New chat</span><kbd>N</kbd></button>
+        <button className="side-search" onClick={() => setPalette(true)} title="Search (⌘K)"><Icon name="search" /><span>Search</span><kbd>⌘K</kbd></button>
         <nav className="nav" aria-label="Agents">
           {BILNIONS.map((b) => {
             const n = needs(home, b.kind)
             const on = open === b.kind
             return (
-              <button key={b.kind} className={`item agent-item${on ? ' on' : ''}`} onClick={() => go(`#/agent/${slug(b.kind)}`)} aria-current={on ? 'page' : undefined}>
+              <button key={b.kind} className={`item agent-item${on ? ' on' : ''}`} onClick={() => go(`#/agent/${slug(b.kind)}`)} aria-current={on ? 'page' : undefined} title={b.name}>
                 <Bilnion agent={b} size={20} mood={running(b.kind) ? 'happy' : 'calm'} look={{ x: 0, y: 0 }} />
                 <span className="nm">{b.name}</span>
                 {n > 0 ? <span className="count">{n}</span> : running(b.kind) ? <span className="live-dot" aria-label="Working" /> : null}
@@ -135,8 +139,8 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         </nav>
         <nav className="nav" aria-label="Pages">
           {NAV.map((i) => (
-            <button key={i.id} className={`item${screen.page === i.id ? ' on' : ''}`} onClick={() => go(`#/${i.id}`)} aria-current={screen.page === i.id ? 'page' : undefined}>
-              <Icon name={i.icon} />{i.label}
+            <button key={i.id} className={`item${screen.page === i.id ? ' on' : ''}`} onClick={() => go(`#/${i.id}`)} aria-current={screen.page === i.id ? 'page' : undefined} title={i.label}>
+              <Icon name={i.icon} /><span className="lbl">{i.label}</span>
               {i.id === 'inbox' && waiting > 0 && <span className="count">{waiting}</span>}
             </button>
           ))}

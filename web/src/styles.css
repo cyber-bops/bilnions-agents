@@ -1241,3 +1241,26 @@ button.tline-row:hover { background: var(--wash); }
 .mfield { display: flex; align-items: center; }
 .mfield > label { flex: none; width: 56px; font-size: 13px; color: var(--ink-3); }
 .appr-body .meta { display: flex; align-items: center; }
+
+/* new chat row */
+.side .side-new { margin-bottom: 6px; color: var(--ink); font-weight: 500; }
+.side .side-new kbd { margin-left: auto; }
+.side .item .lbl { flex: 1; text-align: left; }
+
+/* sidebar collapsed to icons */
+.shell { transition: grid-template-columns .2s var(--ease); }
+.shell.slim { grid-template-columns: 64px 1fr; }
+.slim .side { padding: 12px 10px; align-items: stretch; overflow-x: hidden; }
+.slim .side-head { flex-direction: column; height: auto; gap: 10px; padding: 0; margin-bottom: 12px; }
+.slim .side-head .brand-name, .slim .side-head .grow { display: none; }
+.slim .side .lbl, .slim .agent-item .nm, .slim .side kbd, .slim .side-search span { display: none; }
+.slim .side .item, .slim .side-search { justify-content: center; padding: 0; position: relative; }
+.slim .side-search { width: 44px; height: 36px; margin-left: auto; margin-right: auto; }
+.slim .side .item { width: 44px; height: 36px; margin: 0 auto; }
+.slim .side .count { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 3px; font-size: 9.5px; border-radius: 8px; }
+.slim .side .live-dot { position: absolute; top: 6px; right: 7px; margin: 0; }
+.slim .side-foot { display: flex; justify-content: center; }
+@media (max-width: 860px) { .shell.slim { grid-template-columns: 1fr; } .slim .side .lbl, .slim .side-search span { display: initial; } }
+.slim .side-search { box-shadow: none; background: none; color: var(--ink-2); border-radius: 8px; }
+.slim .side-search:hover { background: var(--hover); color: var(--ink); box-shadow: none; }
+.slim .side-search .ic { width: 17px; height: 17px; }

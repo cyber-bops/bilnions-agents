@@ -152,7 +152,7 @@ export function Home() {
             <div className="block-head"><h2>Pipeline</h2><a href="#/contacts" className="link">{contacts.data?.length ?? ''}<Icon name="arrow" /></a></div>
             <ul className="funnel">
               {stages.map(({ st, n }) => (
-                <li key={st}><span>{st}</span><i><b style={{ width: `${(n / most) * 100}%` }} /></i><em>{n}</em></li>
+                <li key={st}><span>{st}</span><i>{n > 0 && <b style={{ width: `${(n / most) * 100}%` }} />}</i><em>{n}</em></li>
               ))}
             </ul>
           </section>
