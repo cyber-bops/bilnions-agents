@@ -176,15 +176,15 @@ function Rating({ r, onChange }: { r: RunDetail; onChange: () => void }) {
   }
   return (
     <div className="rating">
-      {r.rating ? <span className="mute small">{r.rating > 0 ? 'You liked this run' : 'You flagged this run'}{r.rating_note ? `: ${r.rating_note}` : ''}</span> : asking ? (
+      {r.rating ? <span className="mute small">{r.rating > 0 ? 'Rated good' : 'Rated not good'}{r.rating_note ? `: ${r.rating_note}` : ''}</span> : asking ? (
         <form className="rate-why" onSubmit={(e) => { e.preventDefault(); rate(-1, note) }}>
-          <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should it do differently? It will remember." />
+          <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should it do differently?" />
           <button className="btn primary">Save</button><button type="button" className="btn ghost" onClick={() => setAsking(false)}>Cancel</button>
         </form>
       ) : (
         <>
-          <button className="btn ghost icon" onClick={() => rate(1)} aria-label="Good run" title="Good run">👍</button>
-          <button className="btn ghost icon" onClick={() => setAsking(true)} aria-label="Not good" title="Not good: tell it why">👎</button>
+          <button className="btn ghost icon" onClick={() => rate(1)} aria-label="Good run" title="Good run"><Icon name="good" /></button>
+          <button className="btn ghost icon" onClick={() => setAsking(true)} aria-label="Not good" title="Not good"><Icon name="bad" /></button>
         </>
       )}
     </div>
@@ -203,25 +203,22 @@ async function copy(text: string) {
 
 // The agent's working: while it runs, the plan and the latest steps; once it
 // is done, one line you can open, like "Worked through 6 steps · 41s".
-// The plan as a short timeline: where it is now, what is done, what is left,
-// and what "done" means. While it works, the current step is marked Now.
+// The plan: the goal, one segment per step, and the steps. The current step is
+// set in the agent's colour; finished steps in ink.
 function PlanCard({ plan, live, started, finished, kind }: { plan: NonNullable<RunDetail['plan']>; live: boolean; started: string; finished: string | null; kind: Kind }) {
   const [, tick] = useState(0)
   useEffect(() => { if (!live) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [live])
   const n = plan.steps.length
   const doneN = plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length
-  // the step being worked on: the one marked doing, else the first not done while it runs
   const nowAt = plan.steps.findIndex((s) => s.status === 'doing')
   const current = nowAt >= 0 ? nowAt : live ? plan.steps.findIndex((s) => s.status === 'todo') : -1
-  const all = doneN === n
+  const c = agentColor(kind)
   return (
-    <section className={`plan-card${live ? ' live' : ''}${all ? ' complete' : ''}`} aria-label="Plan"
-      style={(() => { const c = agentColor(kind); return { '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties })()}>
+    <section className="plan-card" aria-label="Plan" style={{ '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties}>
       <header className="plan-head">
-        <span className="plan-label">{live && <i className="plan-pulse" aria-hidden />}{all ? 'Plan complete' : live ? 'Working the plan' : 'Plan'}</span>
-        <span className="plan-n">{all ? `${n} of ${n}` : current >= 0 ? `Step ${current + 1} of ${n}` : `${doneN} of ${n} done`}</span>
+        <b className="plan-goal">{plan.goal}</b>
+        <span className="plan-n">{doneN}/{n} · {took(started, finished ?? new Date().toISOString())}</span>
       </header>
-      <p className="plan-goal">{plan.goal}</p>
       <div className="plan-segs" role="progressbar" aria-valuemin={0} aria-valuemax={n} aria-valuenow={doneN}>
         {plan.steps.map((s, i) => <i key={i} className={i === current ? 'doing' : s.status} />)}
       </div>
@@ -231,17 +228,11 @@ function PlanCard({ plan, live, started, finished, kind }: { plan: NonNullable<R
           return (
             <li key={i} className={state}>
               <span className="plan-mark" aria-hidden>{state === 'done' ? <Icon name="check" /> : state === 'skipped' ? <Icon name="x" /> : i + 1}</span>
-              <span className="plan-text">{st.text}{state === 'doing' && live && <b className="plan-now">Now</b>}{st.note && <em>{st.note}</em>}</span>
+              <span className="plan-text">{st.text}{st.note && state === 'doing' && <em>{st.note}</em>}</span>
             </li>
           )
         })}
       </ol>
-      {(plan.done_when || live || finished) && (
-        <footer className="plan-foot">
-          {plan.done_when && <span><Icon name="check" />Done when {plan.done_when.replace(/^done when:?\s*/i, '').replace(/^./, (c) => c.toLowerCase())}</span>}
-          <span className="plan-time">{took(started, finished ?? new Date().toISOString())}</span>
-        </footer>
-      )}
     </section>
   )
 }
@@ -268,7 +259,7 @@ function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: numb
         <span>Worked through {steps.length} {steps.length === 1 ? 'step' : 'steps'}{plan ? ` · plan ${doneN}/${plan.steps.length}` : ''}{r.finished_at ? ` · ${took(r.started_at, r.finished_at)}` : ''}</span>
         <Icon name="caret" className={`caret${open ? '' : ' shut'}`} />
       </button>
-      {open ? <div className="work-body">{planCard}{list(steps)}</div> : waiting.length > 0 && list(waiting)}
+      {open && <div className="work-body">{planCard}{list(steps)}</div>}
     </div>
   )
 }
@@ -288,12 +279,12 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
         <p>{ask.text}</p>
         {ask.files.length > 0 && <div className="file-chips">{ask.files.map((f) => <span key={f} className="file-chip"><Icon name="file" />{f}</span>)}</div>}
       </div>
-      <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b><span className="mute small">{modelOf(r.model).label} · {modelOf(r.model).name}</span></div>
+      <div className="by"><Bilnion agent={a} size={20} mood="calm" look={{ x: 0, y: 0 }} /><b>{a.name}</b></div>
       <Work r={r} live={live} pending={pending} />
       {(r.questions ?? []).map((q) => <QuestionCard key={q.id} q={q} kind={r.kind} onDone={onChange} />)}
       {(r.notes ?? []).length > 0 && (
         <ul className="notes" aria-label="Your messages while it worked">
-          {r.notes!.map((n) => <li key={n.id} className={n.taken_at ? 'read' : ''}><span className="me">Y</span><p>{n.text}</p><span className="mute small">{n.taken_at ? 'Read' : 'Reads it next step'}</span></li>)}
+          {r.notes!.map((n) => <li key={n.id} className={n.taken_at ? 'read' : ''}><span className="me">Y</span><p>{n.text}</p><span className="mute small">{n.taken_at ? 'Read' : 'Sent'}</span></li>)}
         </ul>
       )}
       {(r.status === 'failed' || r.status === 'stopped') && (
@@ -314,7 +305,7 @@ function RunView({ r, a, modelOf, live, streamed, last, onChange, onContinue, on
       )}
       {r.approvals.length > 0 && (
         <section className="drafts">
-          <p className="group-name">{pending ? `Drafts for your approval · ${pending} waiting` : 'Drafts'}</p>
+          <p className="group-name">{pending ? `${pending} ${pending === 1 ? 'draft' : 'drafts'} to review` : 'Drafts'}</p>
           <ul className="list inbox">{r.approvals.map((x) => <ApprovalItem key={x.id} a={x} showAgent={false} onDone={onChange} />)}</ul>
         </section>
       )}
@@ -463,7 +454,7 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
   const modelOf = (id?: string) => pretty(id ?? MODELS[0].id)
   const fresh = !current
   // the side panel folds away so the conversation can use the width; remembered per browser
-  const [panel, setPanel] = useState(() => { try { return localStorage.getItem('bilnions.panel') !== 'closed' && window.innerWidth > 1100 } catch { return true } })
+  const [panel, setPanel] = useState(() => { try { return localStorage.getItem('bilnions.panel') === 'open' && window.innerWidth > 1100 } catch { return false } })
   const togglePanel = () => setPanel((p) => { try { localStorage.setItem('bilnions.panel', p ? 'closed' : 'open') } catch { /* private mode */ } return !p })
 
   return (
@@ -483,22 +474,6 @@ export function AgentScreen({ kind, runId }: { kind: Kind; runId: number | 'new'
           </div>
         </div>
 
-        {/* only when what needs you is not already on screen below */}
-        {need > 0 && !(runs.some((r) => r.approvals.some((x) => x.status === 'pending')) && !(home?.attention[kind]?.failed)) && (
-          <div className="attention" role="status">
-            <span className="pulse" aria-hidden="true" />
-            <div><b>Needs your attention</b>
-              {(home?.attention[kind]?.approvals ?? 0) > 0 && <span>{home!.attention[kind].approvals} {home!.attention[kind].approvals === 1 ? 'draft is' : 'drafts are'} waiting for your approval</span>}
-              {(home?.attention[kind]?.failed ?? 0) > 0 && <span>{home!.attention[kind].failed} {home!.attention[kind].failed === 1 ? 'run' : 'runs'} failed today</span>}
-            </div>
-            {/* drafts wait in the Inbox; a failed run opens itself */}
-            {(home?.attention[kind]?.approvals ?? 0) === 0 && home?.attention[kind]?.failedRun && (
-              <button className="btn ghost" onClick={() => dismissRun(home!.attention[kind].failedRun!).then(() => toast('Dismissed'), (e) => toast(e.message, 'err'))}>Dismiss</button>
-            )}
-            <a className="review" href={(home?.attention[kind]?.approvals ?? 0) > 0 ? '#/inbox' : `#/agent/${slug}/${home?.attention[kind]?.failedRun ?? ''}`}
-              onClick={() => { if ((home?.attention[kind]?.approvals ?? 0) === 0) setTimeout(() => end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }), 300) }}>Review<Icon name="chevron" /></a>
-          </div>
-        )}
 
         {(threads.error || thread.error) && <p className="err" role="alert">{threads.error ?? thread.error}</p>}
         {fresh && threads.data && !outbox && (

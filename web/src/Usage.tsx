@@ -24,7 +24,7 @@ export function Usage() {
   const byModel = (id: string) => (runs ?? []).filter((r) => r.model === id).reduce((n, r) => n + (r.tokens_in ?? 0) + (r.tokens_out ?? 0), 0)
   return (
     <Page title="Usage">
-    <div className="usage">
+    <div className="usage-in">
       {q.error && <p className="err" role="alert">{q.error}</p>}
       <div className="ugrid">
         <section className="card">
@@ -79,15 +79,6 @@ export function Usage() {
               <p className="q-key mute small"><i className="w" />As written<i className="e" />Edited<i className="d" />Declined</p>
             </>
           ) : <p className="mute small empty-note">Shown once you approve or decline drafts.</p>}
-        </section>
-        <section className="card wide">
-          <header><h2>Agents</h2><span className="mute">Runs, last 30 days</span></header>
-          <ul className="adopt">
-            {BILNIONS.map((b) => {
-              const a = u?.byAgent.find((x) => x.kind === b.kind)
-              return <li key={b.kind}><Bilnion agent={b} size={40} mood={a?.runs ? 'happy' : 'sleepy'} look={{ x: 0, y: 0 }} /><b>{b.name}</b><span className="mute">{a ? `${a.runs} ${a.runs === 1 ? 'run' : 'runs'}${a.failed ? ` · ${a.failed} failed` : ''}` : '0 runs'}</span></li>
-            })}
-          </ul>
         </section>
       </div>
     </div>

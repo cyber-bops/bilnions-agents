@@ -3,12 +3,11 @@ import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { Crew } from './Crew'
 import { AgentScreen } from './AgentScreen'
 import { AccountMenu } from './AccountMenu'
-import { Usage } from './Usage'
 import { Meetings } from './Meetings'
-import { Home, Inbox, Mail, Briefings, Runs, Schedules, Contacts, Skills, Connectors, Settings, Knowledge } from './pages'
+import { Home, Inbox, Mail, Contacts, Settings, Knowledge, Activity } from './pages'
 import { Icon } from './icons'
 import { SignIn } from './SignIn'
-import { api, useHome, whenSignedOut } from './api'
+import { api, useHome, needs, whenSignedOut } from './api'
 import { Toaster, Palette, AgentPicker, type Place } from './ui'
 
 // The Bilnions mark: an ink tile with a Bilnion's eyes.
@@ -22,44 +21,37 @@ function Logo() {
   )
 }
 
-// The navigation. Agents live in the top panel; the sidebar is for places.
+// The navigation: the agents first (they are the product), then seven places.
+// Pages with more than one view carry tabs (#/settings/usage).
 const NAV = [
-  { group: 'Workspace', items: [
-    { id: 'home', label: 'Home', icon: 'home' },
-    { id: 'inbox', label: 'Inbox', icon: 'inbox' },
-    { id: 'mail', label: 'Mail', icon: 'mail' },
-    { id: 'briefings', label: 'Briefings', icon: 'sun' },
-  ] },
-  { group: 'Work', items: [
-    { id: 'meetings', label: 'Meetings', icon: 'calendar' },
-    { id: 'runs', label: 'Runs', icon: 'runs' },
-    { id: 'schedules', label: 'Schedules', icon: 'calendar' },
-    { id: 'contacts', label: 'Contacts', icon: 'users' },
-  ] },
-  { group: 'Build', items: [
-    { id: 'knowledge', label: 'Knowledge', icon: 'book' },
-    { id: 'skills', label: 'Skills', icon: 'bolt' },
-    { id: 'connectors', label: 'Connectors', icon: 'plug' },
-  ] },
-  { group: 'Admin', items: [
-    { id: 'usage', label: 'Usage', icon: 'usage' },
-    { id: 'settings', label: 'Settings', icon: 'gear' },
-  ] },
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'inbox', label: 'Inbox', icon: 'inbox' },
+  { id: 'mail', label: 'Mail', icon: 'mail' },
+  { id: 'contacts', label: 'Contacts', icon: 'users' },
+  { id: 'meetings', label: 'Meetings', icon: 'calendar' },
+  { id: 'activity', label: 'Activity', icon: 'runs' },
+  { id: 'knowledge', label: 'Knowledge', icon: 'book' },
+  { id: 'settings', label: 'Settings', icon: 'gear' },
 ] as const
-type PageId = (typeof NAV)[number]['items'][number]['id']
-const PAGES = NAV.flatMap((g) => g.items.map((i) => i.id)) as PageId[]
+type PageId = (typeof NAV)[number]['id']
+const PAGES = NAV.map((i) => i.id) as readonly string[]
+// old addresses still open the right place
+const MOVED: Record<string, string> = { runs: 'activity/runs', schedules: 'activity/schedules', briefings: 'activity/briefings', skills: 'knowledge/skills', connectors: 'settings/connectors', usage: 'settings/usage' }
 
 // The screen is kept in the address (#/inbox, #/agent/scout), so a refresh
 // or a shared link opens the same place.
-type Screen = { page: PageId } | { page: 'agent'; kind: Kind; run: number | 'new' | null } | { page: 'moods' }
+type Screen = { page: PageId; tab?: string } | { page: 'agent'; kind: Kind; run: number | 'new' | null } | { page: 'moods' }
 
 function read(): Screen {
   const m = location.hash.match(/^#\/agent\/(\w+)(?:\/(\d+|new))?/)
   const a = m && BILNIONS.find((b) => b.name.toLowerCase() === m[1])
   if (a) return { page: 'agent', kind: a.kind, run: m[2] === 'new' ? 'new' : m[2] ? Number(m[2]) : null }
-  const p = location.hash.replace(/^#\/?/, '') as PageId
-  if (PAGES.includes(p)) return { page: p }
-  if (import.meta.env.DEV && p === ('moods' as PageId)) return { page: 'moods' }
+  let path = location.hash.replace(/^#\/?/, '')
+  const [first] = path.split('/')
+  if (MOVED[first]) path = MOVED[first]
+  const [p, tab] = path.split('/')
+  if (PAGES.includes(p)) return { page: p as PageId, tab }
+  if (import.meta.env.DEV && p === 'moods') return { page: 'moods' }
   return { page: 'home' }
 }
 
@@ -98,7 +90,8 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   const places: Place[] = [
     ...BILNIONS.map((b) => ({ id: `chat-${b.kind}`, label: `New chat with ${b.name}`, icon: 'plus', hash: `#/agent/${slug(b.kind)}/new`, group: 'Start', kind: b.kind, hint: b.role })),
     ...BILNIONS.map((b) => ({ id: `open-${b.kind}`, label: b.name, icon: 'runs', hash: `#/agent/${slug(b.kind)}`, group: 'Agents', kind: b.kind, hint: b.role })),
-    ...NAV.flatMap((g) => g.items.map((i) => ({ id: i.id, label: i.label, icon: i.icon, hash: `#/${i.id}`, group: 'Pages', hint: g.group }))),
+    ...NAV.map((i) => ({ id: i.id, label: i.label, icon: i.icon, hash: `#/${i.id}`, group: 'Pages' })),
+    ...[['activity/runs', 'Runs'], ['activity/schedules', 'Schedules'], ['activity/briefings', 'Briefings'], ['knowledge/skills', 'Skills'], ['knowledge/decisions', 'Decisions'], ['settings/agents', 'Agent settings'], ['settings/connectors', 'Connectors'], ['settings/usage', 'Usage']].map(([h, label]) => ({ id: h, label, icon: 'arrow', hash: `#/${h}`, group: 'Pages' })),
   ]
   const [screen, setScreen] = useState<Screen>(read)
   useEffect(() => {
@@ -109,38 +102,46 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
   const go = (hash: string) => { location.hash = hash }
   const open = screen.page === 'agent' ? screen.kind : null
 
+  const running = (k: Kind) => (home?.recent ?? []).some((r) => r.kind === k && r.status === 'running')
   return (
     <div className="shell">
+      {/* phones only: the crew across the top */}
       <header className="top">
-        <div className="brand">
-          <button className="menu-btn" onClick={() => setSide((v) => !v)} aria-label="Menu" aria-expanded={side}><Icon name="menu" /></button>
-          <Logo /><span className="brand-name">Bilnions</span>
-        </div>
-        <nav className="crew" aria-label="Agents">
-          <Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} />
-        </nav>
-        <div className="top-right">
-          <button className="jump" onClick={() => setPalette(true)} aria-label="Jump to"><Icon name="search" /><span>Jump to…</span><kbd>⌘K</kbd></button>
-          <AccountMenu email={email} onSignOut={onSignOut} />
-        </div>
+        <div className="brand"><Logo /></div>
+        <nav className="crew" aria-label="Agents"><Crew open={open} onOpen={(k) => go(`#/agent/${slug(k)}`)} /></nav>
+        <div className="top-right"><AccountMenu email={email} onSignOut={onSignOut} /></div>
       </header>
       {side && <div className="side-scrim" onClick={() => setSide(false)} aria-hidden="true" />}
       <aside className={`side${side ? ' open' : ''}`}>
-        <div className="newchat-wrap">
-          <button className="newchat" onClick={() => setPicking((p) => !p)} aria-haspopup="menu" aria-expanded={picking}><Icon name="plus" />New chat<kbd>N</kbd></button>
-          <AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} />
+        <div className="side-head">
+          <Logo /><span className="brand-name">Zome</span>
+          <span className="grow" />
+          <button className="icon-btn" onClick={() => setPicking((p) => !p)} aria-label="New chat" title="New chat (N)" aria-haspopup="menu" aria-expanded={picking}><Icon name="edit" /></button>
         </div>
-        {NAV.map((g) => (
-          <div key={g.group} className="nav-group">
-            <p className="group-name">{g.group}</p>
-            {g.items.map((i) => (
-              <button key={i.id} className={`item${screen.page === i.id ? ' on' : ''}`} onClick={() => go(`#/${i.id}`)} aria-current={screen.page === i.id ? 'page' : undefined}>
-                <Icon name={i.icon} />{i.label}
-                {i.id === 'inbox' && waiting > 0 && <span className="count">{waiting}</span>}
+        <div className="newchat-wrap"><AgentPicker open={picking} onClose={() => setPicking(false)} onPick={(k) => { setPicking(false); go(`#/agent/${slug(k)}/new`) }} /></div>
+        <button className="search" onClick={() => setPalette(true)}><Icon name="search" /><span>Search</span><kbd>⌘K</kbd></button>
+        <nav className="nav" aria-label="Agents">
+          {BILNIONS.map((b) => {
+            const n = needs(home, b.kind)
+            const on = open === b.kind
+            return (
+              <button key={b.kind} className={`item agent-item${on ? ' on' : ''}`} onClick={() => go(`#/agent/${slug(b.kind)}`)} aria-current={on ? 'page' : undefined}>
+                <Bilnion agent={b} size={20} mood={running(b.kind) ? 'happy' : 'calm'} look={{ x: 0, y: 0 }} />
+                <span className="nm">{b.name}</span>
+                {n > 0 ? <span className="count">{n}</span> : running(b.kind) ? <span className="live-dot" aria-label="Working" /> : null}
               </button>
-            ))}
-          </div>
-        ))}
+            )
+          })}
+        </nav>
+        <nav className="nav" aria-label="Pages">
+          {NAV.map((i) => (
+            <button key={i.id} className={`item${screen.page === i.id ? ' on' : ''}`} onClick={() => go(`#/${i.id}`)} aria-current={screen.page === i.id ? 'page' : undefined}>
+              <Icon name={i.icon} />{i.label}
+              {i.id === 'inbox' && waiting > 0 && <span className="count">{waiting}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot"><AccountMenu email={email} onSignOut={onSignOut} /></div>
       </aside>
       {/* phones: the main places at the bottom, within thumb's reach */}
       <nav className="tabbar" aria-label="Main">
@@ -158,16 +159,11 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
         {screen.page === 'home' && <Home />}
         {screen.page === 'inbox' && <Inbox />}
         {screen.page === 'mail' && <Mail />}
-        {screen.page === 'briefings' && <Briefings />}
-        {screen.page === 'runs' && <Runs />}
-        {screen.page === 'schedules' && <Schedules />}
         {screen.page === 'contacts' && <Contacts />}
         {screen.page === 'meetings' && <Meetings />}
-        {screen.page === 'knowledge' && <Knowledge />}
-        {screen.page === 'skills' && <Skills />}
-        {screen.page === 'connectors' && <Connectors />}
-        {screen.page === 'usage' && <Usage />}
-        {screen.page === 'settings' && <Settings />}
+        {screen.page === 'activity' && <Activity tab={screen.tab} />}
+        {screen.page === 'knowledge' && <Knowledge tab={screen.tab} />}
+        {screen.page === 'settings' && <Settings tab={screen.tab} />}
         {import.meta.env.DEV && screen.page === 'moods' && (
           <div className="moods">
             {BILNIONS.map((b) => (

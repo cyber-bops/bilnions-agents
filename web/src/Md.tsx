@@ -101,7 +101,7 @@ export function Md({ text, caret }: { text: string; caret?: boolean }) {
           case 'table': return (
             <Fragment key={i}>
               <div className="md-table"><table>
-                <thead><tr>{b.head.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
+                {b.head.some((c) => c.trim()) && <thead><tr>{b.head.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>}
                 <tbody>{b.rows.map((r, j) => <tr key={j}>{b.head.map((_, x) => <td key={x}>{inline(r[x] ?? '')}</td>)}</tr>)}</tbody>
               </table></div>{end}
             </Fragment>

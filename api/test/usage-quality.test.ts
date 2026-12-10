@@ -60,3 +60,15 @@ describe('usage: speed and draft quality', () => {
     expect(u.drafts).toEqual([])
   })
 })
+
+describe('settings', () => {
+  it('changes the name and time zone, and refuses a time zone that does not exist', async () => {
+    const net = fakeNet()
+    const d = makeDeps(net)
+    const c = await signIn(d, net)
+    expect((await c.req('PATCH', '/api/settings', { name: 'Zome HQ', time_zone: 'Europe/London' })).body).toMatchObject({ name: 'Zome HQ', time_zone: 'Europe/London' })
+    expect((await c.req('PATCH', '/api/settings', { time_zone: 'Mars/Olympus' })).status).toBe(400)
+    expect((await c.req('PATCH', '/api/settings', { name: '  ' })).status).toBe(400)
+    expect((await c.req('GET', '/api/settings')).body.time_zone).toBe('Europe/London')
+  })
+})

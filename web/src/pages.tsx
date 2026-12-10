@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Bilnion, BILNIONS, type Kind } from './Bilnion'
 import { CONFIG } from './config'
 import { Icon } from './icons'
 import { Dot } from './AgentScreen'
+import { Usage } from './Usage'
 import { ApprovalItem } from './Approval'
 import { QuestionCard } from './Question'
 import { toast } from './ui'
@@ -14,17 +15,36 @@ import { api, useApi, dismissRun, useHome, refreshHome, ago, took, type AgentRow
 const agent = (k: Kind) => BILNIONS.find((b) => b.kind === k)!
 const slug = (k: Kind) => agent(k).name.toLowerCase()
 
-export function Page({ title, count, actions, children }: { title: string; desc?: string; count?: number; actions?: React.ReactNode; children: React.ReactNode }) {
+// A page: a large title, its actions, optional tabs, then the content. A page
+// shown inside another page's tab gives up its own title and keeps its actions.
+const Nested = createContext(false)
+export function Page({ title, count, actions, tabs, tab, base, children }: { title: string; desc?: string; count?: number; actions?: React.ReactNode; tabs?: [string, string][]; tab?: string; base?: string; children: React.ReactNode }) {
+  const nested = useContext(Nested)
+  if (nested) return <>{actions && <div className="sub-actions">{actions}</div>}{children}</>
+  const cur = tab ?? tabs?.[0][0]
   return (
     <div className="page">
-      <header className="page-bar">
-        <div className="page-bar-in">
+      <div className="page-in">
+        <header className="page-head">
           <h1>{title}{count !== undefined && count > 0 && <span className="pcount">{count}</span>}</h1>
           {actions && <div className="page-actions">{actions}</div>}
-        </div>
-      </header>
-      <div className="page-body">{children}</div>
+        </header>
+        {tabs && (
+          <nav className="ptabs" aria-label={title}>
+            {tabs.map(([id, label]) => <a key={id} href={`#/${base}/${id}`} className={id === cur ? 'on' : ''} aria-current={id === cur ? 'page' : undefined}>{label}</a>)}
+          </nav>
+        )}
+        <div className="page-body"><Nested.Provider value={!!tabs}>{children}</Nested.Provider></div>
+      </div>
     </div>
+  )
+}
+
+export function Activity({ tab = 'runs' }: { tab?: string }) {
+  return (
+    <Page title="Activity" base="activity" tab={tab} tabs={[['runs', 'Runs'], ['schedules', 'Schedules'], ['briefings', 'Briefings']]}>
+      {tab === 'schedules' ? <Schedules /> : tab === 'briefings' ? <Briefings /> : <Runs />}
+    </Page>
   )
 }
 
@@ -55,90 +75,71 @@ function nextRun(schedule: string, enabled: boolean): string {
   return schedule.replace('Every day at', 'Daily ·').replace('Weekdays at', 'Weekdays ·').replace(/^(\w+)s at/, '$1s ·')
 }
 
+const greeting = () => {
+  const h = Number(new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Africa/Lagos' }))
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
+}
+
 export function Home() {
   const home = useHome()
-  const agents = useApi<AgentRow[]>('/agents')
   const drafts = useApi<Approval[]>('/approvals?status=pending', 20_000)
   const s = home?.stats
   const failed = BILNIONS.filter((b) => (home?.attention[b.kind]?.failed ?? 0) > 0)
-  const row = (k: Kind) => agents.data?.find((a) => a.kind === k)
-  const latest = (k: Kind) => home?.recent.find((r) => r.kind === k)
-  const stat = (label: string, value: number | undefined, href: string) => (
-    <a className="kpi" href={href}><b>{value ?? '–'}</b><span>{label}</span></a>
-  )
+  const fig = (value: number | undefined, label: string, href: string) => <a className="fig" href={href}><b>{value ?? '–'}</b><span>{label}</span></a>
+  const empty = drafts.data && !drafts.data.length && !failed.length
   return (
-    <Page title="Home">
-      <div className="kpis">
-        {stat('waiting for you', s?.waiting, '#/inbox')}
-        {stat('runs today', s?.runsToday, '#/runs')}
-        {stat('emails sent this week', s?.sentWeek, '#/mail')}
-        {stat('replies this week', s?.repliesWeek, '#/mail')}
+    <Page title={greeting()}>
+      <div className="figs">
+        {fig(s?.waiting, 'Waiting', '#/inbox')}
+        {fig(s?.runsToday, 'Runs today', '#/activity')}
+        {fig(s?.sentWeek, 'Sent this week', '#/mail')}
+        {fig(s?.repliesWeek, 'Replies this week', '#/mail')}
       </div>
 
-      {home && home.goals.length > 0 && (
-        <section className="goals-strip">
-          {home.goals.slice(0, 3).map((g) => <a key={g.id} className="goal-tile" href="#/knowledge"><GoalBar g={g} /></a>)}
-        </section>
-      )}
-
-      <div className="home-grid">
-        <section>
-          <div className="block-head"><h2>Needs you</h2>{(drafts.data?.length ?? 0) > 5 && <a href="#/inbox" className="link">All {drafts.data!.length}<Icon name="arrow" /></a>}</div>
-          {!drafts.data ? <Loading error={drafts.error} /> : drafts.data.length || failed.length ? (
-            <ul className="list inbox">
-              {failed.map((b) => (
-                <li key={`f-${b.kind}`} className="failed-row">
-                  <Bilnion agent={b} size={26} mood="sad" look={{ x: 0, y: 0 }} />
-                  <div className="grow"><b>{home!.attention[b.kind].failed === 1 ? 'A run failed' : `${home!.attention[b.kind].failed} runs failed`}</b><span className="mute">{b.name} · today</span></div>
-                  <a className="btn" href={`#/agent/${slug(b.kind)}${home!.attention[b.kind].failedRun ? `/${home!.attention[b.kind].failedRun}` : ''}`}>See why</a>
-                  {home!.attention[b.kind].failedRun && <button className="btn ghost" onClick={() => dismissRun(home!.attention[b.kind].failedRun!).then(() => toast('Dismissed'), (e) => toast(e.message, 'err'))}>Dismiss</button>}
-                </li>
-              ))}
-              {drafts.data.slice(0, 5).map((a) => <ApprovalItem key={a.id} a={a} onDone={() => drafts.reload()} />)}
-            </ul>
-          ) : <div className="caught"><Icon name="check" /><b>You’re all caught up</b><span className="mute">Drafts and failed runs show up here.</span></div>}
-        </section>
-
-        <section>
-          <div className="block-head"><h2>Agents</h2></div>
-          <ul className="list agents-list">
-            {BILNIONS.map((b) => {
-              const r = row(b.kind), last = latest(b.kind), at = home?.attention[b.kind]
-              const working = last?.status === 'running'
-              const waiting = at?.approvals ?? 0
-              return (
-                <li key={b.kind}>
-                  <a className="agent-row" href={`#/agent/${slug(b.kind)}`}>
-                    <Bilnion agent={b} size={32} mood={working ? 'curious' : waiting ? 'surprised' : 'calm'} look={{ x: 0, y: 0 }} />
-                    <span className="grow">
-                      <b>{b.name}</b>
-                      <span className={`astate${working ? ' busy' : waiting ? ' needs' : ''}`}>
-                        {working ? 'Working now' : waiting ? `${waiting} ${waiting === 1 ? 'draft' : 'drafts'} waiting` : last ? `Last ran ${ago(last.started_at)}` : 'Not run yet'}
-                      </span>
-                    </span>
-                    <span className="mute small next">{r ? nextRun(r.schedule, r.enabled) : ''}</span>
-                  </a>
-                </li>
-              )
-            })}
-          </ul>
-        </section>
-      </div>
-
-      {home && home.recent.length > 0 && (
-        <section className="sec">
-          <div className="block-head"><h2>Activity</h2><a href="#/runs" className="link">All runs<Icon name="arrow" /></a></div>
-          <ul className="list">
-            {home.recent.map((r) => (
-              <li key={r.id}>
-                <Bilnion agent={agent(r.kind)} size={24} mood="calm" look={{ x: 0, y: 0 }} />
-                <a className="grow plain" href={`#/agent/${slug(r.kind)}/${r.id}`}><b className="ell">{r.ask}</b><span className="mute">{agent(r.kind).name} · {r.trigger === 'schedule' ? 'on schedule · ' : ''}{ago(r.started_at)}</span></a>
-                <span className={`tag ${r.status}`}>{STATUS[r.status]}</span>
+      <section className="sec">
+        <div className="block-head"><h2>Needs you</h2>{(drafts.data?.length ?? 0) > 5 && <a href="#/inbox" className="link">All {drafts.data!.length}<Icon name="arrow" /></a>}</div>
+        {!drafts.data ? <Loading error={drafts.error} /> : empty ? (
+          <div className="caught"><Icon name="check" /><b>All caught up</b></div>
+        ) : (
+          <ul className="list inbox">
+            {failed.map((b) => (
+              <li key={`f-${b.kind}`} className="failed-row">
+                <Bilnion agent={b} size={26} mood="sad" look={{ x: 0, y: 0 }} />
+                <div className="grow"><b>{home!.attention[b.kind].failed === 1 ? 'A run failed' : `${home!.attention[b.kind].failed} runs failed`}</b><span className="mute">{b.name}</span></div>
+                <a className="btn" href={`#/agent/${slug(b.kind)}${home!.attention[b.kind].failedRun ? `/${home!.attention[b.kind].failedRun}` : ''}`}>Open</a>
+                {home!.attention[b.kind].failedRun && <button className="btn ghost" onClick={() => dismissRun(home!.attention[b.kind].failedRun!).then(() => toast('Dismissed'), (e) => toast(e.message, 'err'))}>Dismiss</button>}
               </li>
             ))}
+            {drafts.data.slice(0, 5).map((a) => <ApprovalItem key={a.id} a={a} onDone={() => drafts.reload()} />)}
           </ul>
-        </section>
-      )}
+        )}
+      </section>
+
+      <div className="home-two">
+        {home && home.goals.length > 0 && (
+          <section className="sec">
+            <div className="block-head"><h2>Goals</h2><a href="#/knowledge" className="link">Edit<Icon name="arrow" /></a></div>
+            <div className="goal-stack">{home.goals.slice(0, 3).map((g) => <GoalBar key={g.id} g={g} />)}</div>
+          </section>
+        )}
+        {home && home.recent.length > 0 && (
+          <section className="sec">
+            <div className="block-head"><h2>Recent</h2><a href="#/activity" className="link">All<Icon name="arrow" /></a></div>
+            <ul className="recent">
+              {home.recent.slice(0, 5).map((r) => (
+                <li key={r.id}>
+                  <a className="plain" href={`#/agent/${slug(r.kind)}/${r.id}`}>
+                    <Bilnion agent={agent(r.kind)} size={20} mood="calm" look={{ x: 0, y: 0 }} />
+                    <span className="ell grow">{r.ask}</span>
+                    <i className={`sdot ${r.status}`} title={STATUS[r.status]} />
+                    <span className="mute small">{ago(r.started_at)}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
     </Page>
   )
 }
@@ -290,7 +291,7 @@ export function Mail() {
   )
 }
 
-export function Briefings() {
+function Briefings() {
   const q = useApi<{ id: number; type: 'daily' | 'weekly'; for_day: string; body: string }[]>('/briefings')
   const [open, setOpen] = useState<number | null>(null)
   const daily = q.data?.filter((b) => b.type === 'daily') ?? []
@@ -320,7 +321,7 @@ export function Briefings() {
   )
 }
 
-export function Runs() {
+function Runs() {
   const [kind, setKind] = useState<Kind | ''>('')
   const q = useApi<RunRow[]>(`/runs?limit=100${kind ? `&kind=${kind}` : ''}`, 15_000)
   return (
@@ -352,7 +353,7 @@ export function Runs() {
   )
 }
 
-export function Schedules() {
+function Schedules() {
   const q = useApi<AgentRow[]>('/agents')
   const [err, setErr] = useState<string | null>(null)
   const patch = async (k: Kind, p: Partial<AgentRow>) => {
@@ -385,6 +386,7 @@ export function Schedules() {
   )
 }
 
+const SOURCE: Record<string, string> = { osm: 'Map', tavily: 'Web', social: 'Social', import: 'Import' }
 const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
 
 // One contact in a floating panel beside the list: who they are, where they
@@ -600,7 +602,7 @@ export function Contacts() {
       <div className="table-card">
         {!q.data ? <Loading error={q.error} /> : q.data.length ? (
           <table className="table">
-            <thead><tr><th className="pick-cell"><input type="checkbox" checked={allPicked} onChange={pickAll} aria-label="Select all contacts" /></th><th>Business</th><th>Email</th><th>Area</th><th>Stage</th><th>Last touch</th><th>Added by</th></tr></thead>
+            <thead><tr><th className="pick-cell"><input type="checkbox" checked={allPicked} onChange={pickAll} aria-label="Select all contacts" /></th><th>Business</th><th>Email</th><th>Area</th><th>Stage</th><th>Last touch</th><th>Source</th></tr></thead>
             <tbody>
               {q.data.map((c) => (
                 <tr key={c.id} className={`link-row${openId === c.id ? ' sel' : ''}${picked.has(c.id) ? ' picked' : ''}`} onClick={(e) => { if (!(e.target as HTMLElement).closest('select, .pick-cell')) setOpenId(c.id) }}>
@@ -610,7 +612,7 @@ export function Contacts() {
                   <td className="mute">{c.area ?? '—'}</td>
                   <td><select className={`stage s-${c.stage.replace(' ', '-').toLowerCase()}`} value={c.stage} onChange={(e) => setStageOf(c, e.target.value)} aria-label={`Stage of ${c.business}`}>{STAGES.map((s) => <option key={s}>{s}</option>)}</select></td>
                   <td className="mute">{ago(c.last_touch_at)}</td>
-                  <td className="mute">{c.source.startsWith('agent:') ? agent(c.source.slice(6) as Kind)?.name ?? 'Agent' : c.source === 'import' ? 'Import' : 'You'}</td>
+                  <td className="mute">{SOURCE[c.source] ?? (c.source.startsWith('agent:') ? agent(c.source.slice(6) as Kind)?.name ?? 'Agent' : 'You')}</td>
                 </tr>
               ))}
             </tbody>
@@ -627,7 +629,7 @@ export function Contacts() {
   )
 }
 
-export function Skills() {
+function Skills() {
   const q = useApi<SkillRow[]>('/skills')
   const [edit, setEdit] = useState<Partial<SkillRow> | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -690,7 +692,7 @@ const HOW: Record<string, { id: string; how: string }> = {
   X: { id: 'x', how: '' }, LinkedIn: { id: 'linkedin', how: '' }, Instagram: { id: 'instagram', how: '' }, Analytics: { id: 'analytics', how: '' },
 }
 
-export function Connectors() {
+function Connectors() {
   const q = useApi<ConnectorRow[]>('/connectors')
   const all = new Map<string, { c: (typeof CONFIG)['dome']['connectors'][number]; by: Kind[] }>()
   BILNIONS.forEach((b) => CONFIG[b.kind].connectors.forEach((c) => { const e = all.get(c.name) ?? { c, by: [] }; e.by.push(b.kind); all.set(c.name, e) }))
@@ -720,29 +722,86 @@ export function Connectors() {
   )
 }
 
-export function Settings() {
-  const q = useApi<{ id: string; name: string; sending_domain: string; time_zone: string; from_address: string; reply_domain: string; forward_to: string }>('/settings')
-  const [name, setName] = useState<string | null>(null)
-  const [msg, setMsg] = useState<string | null>(null)
-  const s = q.data
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault()
-    try { await api('/settings', { method: 'PATCH', body: { name: name ?? s?.name } }); toast('Saved'); q.reload() } catch (err) { setMsg((err as Error).message) }
-  }
+const ZONES = ['Africa/Lagos', 'Africa/Accra', 'Africa/Nairobi', 'Africa/Johannesburg', 'Europe/London', 'America/New_York', 'UTC']
+
+export function Settings({ tab = 'general' }: { tab?: string }) {
   return (
-    <Page title="Settings">
-      {!s ? <Loading error={q.error} /> : (
-        <form className="form" onSubmit={save}>
-          <label className="field"><b>Workspace name</b><input value={name ?? s.name} onChange={(e) => setName(e.target.value)} /></label>
-          <div className="field"><b>Outreach sends from</b><p className="ro">{s.from_address}</p></div>
-          <div className="field"><b>Replies</b><p className="ro">Come back through {s.reply_domain}; a copy goes to {s.forward_to}.</p></div>
-          <div className="field"><b>Time zone</b><p className="ro">{s.time_zone} (schedules and briefings use it)</p></div>
-          <div className="field"><b>Who can sign in</b><p className="ro">The addresses in ALLOWED_EMAILS in the Worker’s settings (wrangler.toml).</p></div>
-          {msg && <p className="note" role="status">{msg}</p>}
-          <div><button className="btn primary">Save</button></div>
-        </form>
-      )}
+    <Page title="Settings" base="settings" tab={tab} tabs={[['general', 'General'], ['agents', 'Agents'], ['connectors', 'Connectors'], ['usage', 'Usage']]}>
+      {tab === 'agents' ? <AgentSettings /> : tab === 'connectors' ? <Connectors /> : tab === 'usage' ? <Usage /> : <General />}
     </Page>
+  )
+}
+
+// One setting per row: what it is on the left, the control on the right
+function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return <div className="set-row"><div className="set-label"><b>{label}</b>{hint && <span>{hint}</span>}</div><div className="set-ctl">{children}</div></div>
+}
+
+function General() {
+  const q = useApi<{ id: string; name: string; sending_domain: string; time_zone: string; from_address: string; reply_domain: string; forward_to: string }>('/settings')
+  const s = q.data
+  const save = async (body: Record<string, string>) => {
+    try { await api('/settings', { method: 'PATCH', body }); toast('Saved'); q.reload() } catch (err) { toast((err as Error).message, 'err') }
+  }
+  if (!s) return <Loading error={q.error} />
+  return (
+    <div className="set">
+      <section className="set-group">
+        <h2>Workspace</h2>
+        <Row label="Name"><input defaultValue={s.name} onBlur={(e) => e.target.value.trim() && e.target.value !== s.name && save({ name: e.target.value })} aria-label="Workspace name" /></Row>
+        <Row label="Time zone" hint="For schedules and briefings">
+          <select value={s.time_zone} onChange={(e) => save({ time_zone: e.target.value })} aria-label="Time zone">
+            {[...new Set([s.time_zone, ...ZONES])].map((z) => <option key={z} value={z}>{z.replace('_', ' ')}</option>)}
+          </select>
+        </Row>
+      </section>
+      <section className="set-group">
+        <h2>Email</h2>
+        <Row label="Sends from"><span className="ro">{s.from_address}</span></Row>
+        <Row label="Replies to"><span className="ro">{s.reply_domain}</span></Row>
+        <Row label="Copies to"><span className="ro">{s.forward_to}</span></Row>
+      </section>
+    </div>
+  )
+}
+
+const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+// Every agent's switches in one place
+function AgentSettings() {
+  const q = useApi<AgentRow[]>('/agents')
+  const patch = async (k: Kind, body: Partial<AgentRow>) => {
+    try { await api(`/agents/${k}`, { method: 'PATCH', body }); q.reload() } catch (err) { toast((err as Error).message, 'err') }
+  }
+  if (!q.data) return <Loading error={q.error} />
+  return (
+    <div className="table-wrap">
+      <table className="table set-agents">
+        <thead><tr><th>Agent</th><th>On</th><th>Ask before sending</th><th>Runs a day</th><th>Monthly budget</th><th>Used</th><th /></tr></thead>
+        <tbody>
+          {BILNIONS.map((b) => {
+            const r = q.data!.find((x) => x.kind === b.kind)
+            if (!r) return null
+            const pct = r.monthly_budget ? Math.min(100, Math.round((r.used_this_month / r.monthly_budget) * 100)) : 0
+            return (
+              <tr key={b.kind} className={r.enabled ? '' : 'off'}>
+                <td><span className="who"><Bilnion agent={b} size={22} mood="calm" look={{ x: 0, y: 0 }} />{b.name}</span></td>
+                <td><input type="checkbox" className="switch" aria-label={`${b.name} on`} checked={r.enabled} onChange={(e) => patch(b.kind, { enabled: e.target.checked })} /></td>
+                <td><input type="checkbox" className="switch" aria-label={`${b.name} asks before sending`} checked={r.approvals} onChange={(e) => patch(b.kind, { approvals: e.target.checked })} /></td>
+                <td><input className="num-in" type="number" min={0} max={500} defaultValue={r.daily_limit} onBlur={(e) => Number(e.target.value) !== r.daily_limit && patch(b.kind, { daily_limit: Number(e.target.value) })} aria-label={`${b.name} runs a day`} /></td>
+                <td>
+                  <select value={r.monthly_budget} onChange={(e) => patch(b.kind, { monthly_budget: Number(e.target.value) })} aria-label={`${b.name} monthly budget`}>
+                    {[...new Set([r.monthly_budget, 0, 500_000, 1_000_000, 3_000_000, 10_000_000])].sort((x, y) => x - y).map((n) => <option key={n} value={n}>{n ? `${tokens(n)} tokens` : 'No limit'}</option>)}
+                  </select>
+                </td>
+                <td><span className="used-bar" title={`${r.used_this_month.toLocaleString()} tokens`}><i style={{ width: `${pct}%` }} /></span><span className="mute small">{tokens(r.used_this_month)}</span></td>
+                <td className="r"><a className="open-link" href={`#/agent/${slug(b.kind)}`}>Open</a></td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -809,89 +868,97 @@ function Goals() {
 
 // What every agent reads before it works: the company brief, written by the
 // person, and the facts the agents (or the person) asked to keep.
-export function Knowledge() {
+export function Knowledge({ tab = 'about' }: { tab?: string }) {
+  return (
+    <Page title="Knowledge" base="knowledge" tab={tab} tabs={[['about', 'About Zome'], ['memory', 'Memory'], ['decisions', 'Decisions'], ['skills', 'Skills']]}>
+      {tab === 'skills' ? <Skills /> : tab === 'decisions' ? <Decisions /> : tab === 'memory' ? <MemoryList /> : <About />}
+    </Page>
+  )
+}
+
+function About() {
   const settings = useApi<{ brief: string }>('/settings')
-  const mem = useApi<Memory[]>('/memories')
-  const decs = useApi<Question[]>('/decisions')
-  const retire = async (q: Question) => { await api(`/decisions/${q.id}/retire`, { body: {} }).catch(() => {}); decs.reload(); toast('The agents will no longer follow this') }
   const [brief, setBrief] = useState<string | null>(null)
-  const [msg, setMsg] = useState<string | null>(null)
+  const saveBrief = async () => {
+    try { await api('/settings', { method: 'PATCH', body: { brief } }); toast('Saved'); settings.reload(); setBrief(null) } catch (e) { toast((e as Error).message, 'err') }
+  }
+  return (
+    <>
+      <section className="sec brief">
+        {!settings.data ? <Loading error={settings.error} /> : (
+          <>
+            <textarea value={brief ?? settings.data.brief} onChange={(e) => setBrief(e.target.value)} placeholder="What Zome does and who it is for" aria-label="About Zome" />
+            <div className="row-actions"><span className="mute small">Every agent reads this</span><span className="grow" /><button className="btn primary" disabled={brief === null || brief === settings.data.brief} onClick={saveBrief}>Save</button></div>
+          </>
+        )}
+      </section>
+      <Goals />
+    </>
+  )
+}
+
+function MemoryList() {
+  const mem = useApi<Memory[]>('/memories')
   const [kind, setKind] = useState<Kind | ''>('')
   const [text, setText] = useState('')
   const [who, setWho] = useState<Kind | ''>('')
-  const saveBrief = async () => {
-    try { await api('/settings', { method: 'PATCH', body: { brief } }); toast('Brief saved'); settings.reload(); setBrief(null) } catch (e) { setMsg((e as Error).message) }
-  }
   const add = async (e: React.FormEvent) => {
     e.preventDefault()
-    try { await api('/memories', { body: { text, kind: who || null } }); setText(''); mem.reload(); toast('Remembered') } catch (err) { setMsg((err as Error).message) }
+    try { await api('/memories', { body: { text, kind: who || null } }); setText(''); mem.reload(); toast('Remembered') } catch (err) { toast((err as Error).message, 'err') }
   }
   const edit = async (m: Memory, t: string) => { if (t.trim() && t !== m.text) { await api(`/memories/${m.id}`, { method: 'PATCH', body: { text: t } }).catch(() => {}); mem.reload() } }
   const remove = async (m: Memory) => { await api(`/memories/${m.id}`, { method: 'DELETE' }).catch(() => {}); mem.reload() }
   const list = (mem.data ?? []).filter((m) => !kind || m.kind === kind || m.kind === null)
   return (
-    <Page title="Knowledge">
-      <Goals />
-      <section className="sec brief">
-        <div className="block-head"><h2>About Zome</h2><span className="mute small">Every agent reads this</span></div>
-        {!settings.data ? <Loading error={settings.error} /> : (
-          <>
-            <textarea value={brief ?? settings.data.brief} onChange={(e) => setBrief(e.target.value)} placeholder="What Zome does, who it is for, what to offer, how to write." />
-            <div className="row-actions">{msg && <span className="note">{msg}</span>}<span className="grow" /><button className="btn primary" disabled={brief === null || brief === settings.data.brief} onClick={saveBrief}>Save brief</button></div>
-          </>
-        )}
-      </section>
-      <section className="sec">
-        <div className="block-head"><h2>Decisions</h2><span className="mute small">Calls you made when an agent asked. They follow these and never ask again</span></div>
-        {!decs.data ? <Loading error={decs.error} /> : decs.data.length ? (
-          <>
-            {decs.data.filter((q) => !q.answer).map((q) => <QuestionCard key={q.id} q={q} kind={(q.kind ?? 'dome') as Kind} onDone={decs.reload} />)}
-            {decs.data.some((q) => q.answer) && (
-              <ul className="list mem">
-                {decs.data.filter((q) => q.answer).map((q) => (
-                  <li key={q.id}>
-                    <span className="who-tag">{q.kind ? <><Bilnion agent={agent(q.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(q.kind).name}</> : 'Every agent'}</span>
-                    <div className="grow">
-                      <p className="dec-q">{q.question}</p>
-                      <p className="dec-a"><Icon name="check" />{q.answer}</p>
-                      <span className="mute">{q.answered_at ? `Decided ${ago(q.answered_at)}` : ''}</span>
-                    </div>
-                    <button className="btn ghost x" onClick={() => retire(q)} aria-label="No longer applies" title="No longer applies"><Icon name="x" /></button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        ) : <Empty icon="help" title="No decisions yet" text="When an agent reaches a choice only you can make, it asks once with a recommendation. Your answers are kept here." />}
-      </section>
-      <section className="sec">
-        <div className="block-head"><h2>Memory</h2><span className="mute small">{mem.data ? `${mem.data.length} ${mem.data.length === 1 ? 'fact' : 'facts'}` : ''}</span></div>
-        <form className="inline-form card" onSubmit={add}>
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Add something to remember, e.g. Never email clinics on Sundays" />
-          <select value={who} onChange={(e) => setWho(e.target.value as Kind | '')} aria-label="Who remembers it" style={{ flex: '0 0 150px' }}>
-            <option value="">Every agent</option>{BILNIONS.map((b) => <option key={b.kind} value={b.kind}>{b.name}</option>)}
-          </select>
-          <button className="btn primary" disabled={!text.trim()}>Remember</button>
-        </form>
-        <div className="filters">
-          <button className={`chip-f${!kind ? ' on' : ''}`} onClick={() => setKind('')}>All</button>
-          {BILNIONS.map((b) => <button key={b.kind} className={`chip-f${kind === b.kind ? ' on' : ''}`} onClick={() => setKind(b.kind)}>{b.name}</button>)}
-        </div>
-        {!mem.data ? <Loading error={mem.error} /> : list.length ? (
-          <ul className="list mem">
-            {list.map((m) => (
-              <li key={m.id}>
-                <span className="who-tag">{m.kind ? <><Bilnion agent={agent(m.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(m.kind).name}</> : 'Every agent'}</span>
-                <div className="grow">
-                  <input defaultValue={m.text} onBlur={(e) => edit(m, e.target.value)} aria-label="Fact" />
-                  <span className="mute">{m.run_id && m.kind ? <a className="plain" href={`#/agent/${slug(m.kind)}/${m.run_id}`}>Learned in a run</a> : 'Added by you'} · {ago(m.created_at)}</span>
-                </div>
-                <button className="btn ghost x" onClick={() => remove(m)} aria-label="Forget this"><Icon name="x" /></button>
-              </li>
-            ))}
-          </ul>
-        ) : <Empty icon="book" title="Nothing remembered yet" text="When you tell an agent a lasting preference, it keeps it here. You can add, change or remove anything." />}
-      </section>
-    </Page>
+    <section className="sec">
+      <form className="inline-form" onSubmit={add}>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Never email clinics on Sundays" aria-label="Something to remember" />
+        <select value={who} onChange={(e) => setWho(e.target.value as Kind | '')} aria-label="Who remembers it" style={{ flex: '0 0 150px' }}>
+          <option value="">Every agent</option>{BILNIONS.map((b) => <option key={b.kind} value={b.kind}>{b.name}</option>)}
+        </select>
+        <button className="btn primary" disabled={!text.trim()}>Add</button>
+      </form>
+      <div className="filters">
+        <button className={`chip-f${!kind ? ' on' : ''}`} onClick={() => setKind('')}>All</button>
+        {BILNIONS.map((b) => <button key={b.kind} className={`chip-f${kind === b.kind ? ' on' : ''}`} onClick={() => setKind(b.kind)}>{b.name}</button>)}
+      </div>
+      {!mem.data ? <Loading error={mem.error} /> : list.length ? (
+        <ul className="list mem">
+          {list.map((m) => (
+            <li key={m.id}>
+              <span className="who-tag">{m.kind ? <><Bilnion agent={agent(m.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(m.kind).name}</> : 'Everyone'}</span>
+              <div className="grow">
+                <input defaultValue={m.text} onBlur={(e) => edit(m, e.target.value)} aria-label="Fact" />
+                <span className="mute">{ago(m.created_at)}</span>
+              </div>
+              <button className="btn ghost x" onClick={() => remove(m)} aria-label="Forget this"><Icon name="x" /></button>
+            </li>
+          ))}
+        </ul>
+      ) : <Empty icon="book" title="Nothing yet" text="Preferences the agents should keep." />}
+    </section>
+  )
+}
+
+function Decisions() {
+  const decs = useApi<Question[]>('/decisions')
+  const retire = async (q: Question) => { await api(`/decisions/${q.id}/retire`, { body: {} }).catch(() => {}); decs.reload(); toast('Removed') }
+  if (!decs.data) return <Loading error={decs.error} />
+  if (!decs.data.length) return <Empty icon="help" title="No decisions yet" text="When an agent needs your call, it asks once and keeps your answer." />
+  return (
+    <section className="sec">
+      {decs.data.filter((q) => !q.answer).map((q) => <QuestionCard key={q.id} q={q} kind={(q.kind ?? 'dome') as Kind} onDone={decs.reload} />)}
+      {decs.data.some((q) => q.answer) && (
+        <ul className="list mem">
+          {decs.data.filter((q) => q.answer).map((q) => (
+            <li key={q.id}>
+              <span className="who-tag">{q.kind ? <><Bilnion agent={agent(q.kind)} size={18} mood="calm" look={{ x: 0, y: 0 }} />{agent(q.kind).name}</> : 'Everyone'}</span>
+              <div className="grow"><p className="dec-q">{q.question}</p><p className="dec-a">{q.answer}</p></div>
+              <button className="btn ghost x" onClick={() => retire(q)} aria-label="Remove" title="Remove"><Icon name="x" /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }

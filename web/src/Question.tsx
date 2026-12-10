@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Bilnion, BILNIONS, agentColor, type Kind } from './Bilnion'
+import { Bilnion, BILNIONS, type Kind } from './Bilnion'
 import { Icon } from './icons'
 import { api, refreshHome, type Question } from './api'
 import { toast } from './ui'
@@ -8,9 +8,8 @@ import { toast } from './ui'
 // the answer and never asks again. Shown in the conversation and on Knowledge.
 export function QuestionCard({ q, kind, onDone }: { q: Question; kind: Kind; onDone: () => void }) {
   const a = BILNIONS.find((b) => b.kind === kind)!
-  const c = agentColor(kind)
   const [text, setText] = useState('')
-  const [everyone, setEveryone] = useState(false)
+  const everyone = false
   const [busy, setBusy] = useState(false)
   const options = q.options.length ? q.options : q.recommendation ? [q.recommendation] : []
   const send = async (answer: string) => {
@@ -25,32 +24,22 @@ export function QuestionCard({ q, kind, onDone }: { q: Question; kind: Kind; onD
   }
   if (q.answer) {
     return (
-      <div className="question answered" style={{ '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties}>
+      <div className="question answered">
         <Icon name="check" />
         <p><span className="mute">{q.question}</span> <b>{q.answer}</b></p>
       </div>
     )
   }
   return (
-    <section className="question" aria-label={`${a.name} asks`} style={{ '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties}>
-      <header><Bilnion agent={a} size={20} mood="curious" look={{ x: 0, y: 0 }} /><span>{a.name} needs your call</span></header>
+    <section className="question" aria-label={`${a.name} asks`}>
       <p className="q-text">{q.question}</p>
       {q.why && <p className="q-why">{q.why}</p>}
-      {options.length > 0 && (
-        <div className="q-options">
-          {options.map((o, i) => (
-            <button key={i} className={`q-opt${o === q.recommendation ? ' rec' : ''}`} disabled={busy} onClick={() => send(o)}>
-              {o}{o === q.recommendation && <em>Recommended</em>}
-            </button>
-          ))}
-        </div>
-      )}
-      <form className="q-own" onSubmit={(e) => { e.preventDefault(); send(text) }}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Or answer in your own words…" aria-label="Your answer" />
-        <button className="btn primary" disabled={busy || !text.trim()}>Answer</button>
-      </form>
-      <label className="q-all"><input type="checkbox" checked={everyone} onChange={(e) => setEveryone(e.target.checked)} />Every agent should follow this</label>
-      <p className="q-note">Answered once, kept for good. You can change it on the Knowledge page.</p>
+      <div className="q-options">
+        {options.map((o, i) => <button key={i} className={`btn${o === q.recommendation ? ' primary' : ''}`} disabled={busy} onClick={() => send(o)}>{o}</button>)}
+        <form className="q-own" onSubmit={(e) => { e.preventDefault(); send(text) }}>
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Other…" aria-label="Your answer" />
+        </form>
+      </div>
     </section>
   )
 }

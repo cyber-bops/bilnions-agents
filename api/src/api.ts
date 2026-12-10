@@ -687,8 +687,13 @@ export function makeApi(w: Wiring) {
   app.patch('/settings', async (c) => {
     const b = await c.req.json().catch(() => ({}))
     if (b.name !== undefined && !String(b.name).trim()) return c.json({ error: 'Add a name.' }, 400)
-    const [row] = await c.get('d').sql(`update workspaces set name = coalesce($2, name), brief = coalesce($3, brief) where id = $1 returning id, name, brief`,
-      [ws(c), b.name === undefined ? null : String(b.name).trim().slice(0, 80), b.brief === undefined ? null : String(b.brief).slice(0, 6000)])
+    let tz: string | null = null
+    if (b.time_zone !== undefined) {
+      tz = String(b.time_zone)
+      try { new Intl.DateTimeFormat('en-GB', { timeZone: tz }) } catch { return c.json({ error: 'That is not a time zone we know.' }, 400) }
+    }
+    const [row] = await c.get('d').sql(`update workspaces set name = coalesce($2, name), brief = coalesce($3, brief), time_zone = coalesce($4, time_zone) where id = $1 returning id, name, brief, time_zone`,
+      [ws(c), b.name === undefined ? null : String(b.name).trim().slice(0, 80), b.brief === undefined ? null : String(b.brief).slice(0, 6000), tz])
     return c.json(row)
   })
 
