@@ -82,6 +82,13 @@ Product claims in the playbook (five-second checkout, zero hardware, direct
 settlement, yield on idle balances, two-minute verification) come from Zome's
 own product, not an outside source.
 
+## Confirmed by the founder (2026-12-10)
+
+- Merchant sign-up is `partners.myzome.app` (the playbook's `app.myzome.app`
+  is out of date). Use it as the link in every post and email.
+- Merchant treasury is live. Changes to it are planned; describe it as it is
+  today, without promising new features.
+
 ## Inferences and unknowns
 
 - The ₦1.5M example (100 regulars × ₦15,000 a month) is an illustration, not a
@@ -105,10 +112,7 @@ own product, not an outside source.
 
 ## Open questions
 
-- Merchant sign-up address: the playbook uses `app.myzome.app`;
-  `_shared/company.md` lists `partners.myzome.app` for clinics. Which is
-  current? (Founder.)
-- Are treasury yield and the Care Fund live for merchants today, or planned?
-  Agents must not offer what merchants cannot use yet. (Founder.)
+- Is the Care Fund live for merchants today, or planned? Agents must not
+  offer what merchants cannot use yet. (Founder.)
 - Check the three cited figures against their original sources before they
   appear in a published post or email. (Buzz, before publishing.)

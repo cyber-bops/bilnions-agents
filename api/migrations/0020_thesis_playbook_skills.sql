@@ -29,6 +29,7 @@ select 'zome', 'dome', 'Merchant-first pitch', $$Use this when you choose who to
 Lead with what the business gains on day one, never with "we will send you patients":
 - HMO claims tracked from submission to bank settlement, in one place.
 - Counter payments with a one-time code: no extra POS machine, paid to their bank account.
+- Treasury (live): set money aside for restock and day-to-day float inside Zome.
 - Care Fund (only if the person has confirmed it is live): a patient opens it at reception for a big scan or surgery deposit, family contribute by link, Zome pays only the facility.
 Then, once they run on Zome, their counter and waiting room bring patients onto Care Purse.
 
@@ -40,13 +41,13 @@ Angle by audience:
 - Diagnostic lab: "we are connecting labs in [neighbourhood] with nearby clinics and pharmacies on Zome"; counter payments and deposits for MRIs and panels.
 - Associations (ACPN, AGPMPN): offer a one-page financial playbook for members or a 15-minute session. Draft it for the person; never send to an association on your own.
 
-Rules: one specific true detail about them from a source you read. No statistics in a first email. Never say a merchant already uses Zome unless the data shows it. If you are unsure whether a product (treasury yield, Care Fund) is live, ask the person once with ask_owner.$$
+Rules: one specific true detail about them from a source you read. No statistics in a first email. Never say a merchant already uses Zome unless the data shows it. Merchants sign up at partners.myzome.app. Treasury is live; describe it as it is today and promise nothing new. If you are unsure whether the Care Fund is live, ask the person once with ask_owner.$$
 where not exists (select 1 from skills where workspace_id = 'zome' and name = 'Merchant-first pitch');
 
 insert into skills (workspace_id, kind, name, instructions)
 select 'zome', 'capsule', 'Merchant content playbook', $$Use this for every X post, thread, flyer brief or reel script aimed at clinics, pharmacies and labs.
 
-Rhythm (Lagos time): 8:30 founder account (threads, data breakdowns, lessons from LUTH, FMC Ebute-Metta, the Lagos State Health Service Commission and building Peep); 13:30 brand account @myzomeapp (flyer, product demo, merchant spotlight); 19:30 alternating (poll, corridor call, community prompt). Never put a link in the first post of a thread or a single post; put the sign-up link in the first reply and say so in the draft.
+Rhythm (Lagos time): 8:30 founder account (threads, data breakdowns, lessons from LUTH, FMC Ebute-Metta, the Lagos State Health Service Commission and building Peep); 13:30 brand account @myzomeapp (flyer, product demo, merchant spotlight); 19:30 alternating (poll, corridor call, community prompt). Never put a link in the first post of a thread or a single post; put the sign-up link, partners.myzome.app, in the first reply and say so in the draft. Treasury is live: show it as it is today, never as a coming feature. Check with the person before featuring the Care Fund.
 
 Themes, in rotation: one rail for HMO claims and self-pay; zero-hardware counter checkout; treasury for restock and float; Care Fund deposits for scans and surgery; regulars pre-funding refills; 2 km corridors (clinic + lab + pharmacy); end-of-day reconciliation; the contrarian thesis (finance before more buildings).
 
