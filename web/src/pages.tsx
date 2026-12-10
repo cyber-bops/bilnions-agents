@@ -105,7 +105,13 @@ export function Home() {
           <section className="sec">
             <div className="block-head"><h2>Needs you</h2>{(drafts.data?.length ?? 0) > 5 && <a href="#/inbox" className="link">All {drafts.data!.length}<Icon name="arrow" /></a>}</div>
             {!drafts.data ? <Loading error={drafts.error} /> : empty ? (
-              <p className="caught"><Icon name="check" />Nothing needs you</p>
+              <div className="clear">
+                <span className="clear-crew" aria-hidden="true">{BILNIONS.map((b) => <Bilnion key={b.kind} agent={b} size={30} mood="happy" look={{ x: 0, y: 0 }} />)}</span>
+                <b>All clear</b>
+                <span className="clear-go">
+                  {(['dome', 'capsule', 'clock'] as Kind[]).map((k) => <a key={k} className="btn" href={`#/agent/${slug(k)}/new`}>Ask {agent(k).name}</a>)}
+                </span>
+              </div>
             ) : (
               <ul className="list inbox">
                 {failed.map((b) => (

@@ -1226,3 +1226,11 @@ button.tline-row:hover { background: var(--wash); }
 .filters > .search .ic { width: 14px; height: 14px; color: var(--ink-3); }
 .filters > .search:focus-within { box-shadow: inset 0 0 0 1.5px var(--ink); }
 @media (max-width: 860px) { .filters > .search { margin-left: 0; width: 100%; } }
+
+/* nothing needs you */
+.clear { display: flex; align-items: center; gap: 16px; padding: 18px 20px; border-radius: 14px; background: var(--wash); }
+.clear-crew { display: flex; flex: none; }
+.clear-crew .bilnion + .bilnion { margin-left: -8px; }
+.clear b { font-size: 15px; font-weight: 600; }
+.clear-go { margin-left: auto; display: flex; gap: 8px; }
+@media (max-width: 760px) { .clear { flex-wrap: wrap; } .clear-go { margin-left: 0; width: 100%; } }
