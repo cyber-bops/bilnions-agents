@@ -23,8 +23,10 @@ document has the 90-post calendar.
 **The wedge.** Do not pitch merchants on patient traffic first. Lead with
 standalone business tools:
 
-- HMO claims tracked from submission to bank settlement, in one dashboard.
-- Facility treasury: ring-fence restock reserves and operating float.
+- Treasury: a balance that earns daily, topped up from the Wallet, by bank
+  transfer to its own account number, or by nightly auto-save; back in the
+  Wallet the next business day; or locked for 3–24 months.
+- HMO claims were retired on 2026-12-10 (zome ADR-0073). Do not pitch them.
 - Counter payments with a one-time code, no extra POS hardware, paid to the
   merchant's bank account.
 - Care Fund: a patient opens it at reception for a large scan or surgery
@@ -56,8 +58,8 @@ AGPMPN WhatsApp groups.
 - *Community pharmacist:* zero-hardware checkout plus treasury, regulars
   pre-fund monthly refills in a Care Purse; offer a 60-second walkthrough or a
   counter stand.
-- *Clinic medical director:* founder's LUTH / FMC Ebute-Metta background; HMO
-  claims to settlement, treasury float, Care Fund deposits for surgeries and
+- *Clinic medical director:* founder's LUTH / FMC Ebute-Metta background; counter
+  payments, Treasury float, Care Fund deposits for surgeries and
   antenatal packages; ask for a 10-minute demo.
 - *Diagnostic lab:* connecting labs with nearby verified clinics and pharmacies;
   counter payments and Care Fund payouts for MRIs and panels; join the corridor.

@@ -692,7 +692,7 @@ function Skills() {
               <option value="">All agents</option>{BILNIONS.map((b) => <option key={b.kind} value={b.kind}>{b.name}</option>)}
             </select>
           </div>
-          <textarea className="instr" rows={6} value={edit.instructions ?? ''} onChange={(e) => setEdit({ ...edit, instructions: e.target.value })} placeholder="Write it as you would to a new colleague. For example: Keep first emails under 90 words. Mention HMO claims only to clinics. Never write on Sundays." />
+          <textarea className="instr" rows={6} value={edit.instructions ?? ''} onChange={(e) => setEdit({ ...edit, instructions: e.target.value })} placeholder="Write it as you would to a new colleague. For example: Keep first emails under 90 words. Mention Treasury only to clinics and labs. Never write on Sundays." />
           {err && <p className="err" role="alert">{err}</p>}
           <div className="row-actions">
             {edit.id && <button className="btn ghost danger" onClick={() => remove(edit as SkillRow)}>Delete</button>}

@@ -162,7 +162,7 @@ const STARTERS: Record<Kind, string[]> = {
   dome: ['Find private clinics in Lekki, find their email addresses on their websites, and draft a first email to each.', 'Who has replied, and what should I say back?'],
   bean: ['Which businesses are stuck in onboarding, and what is each one missing?', 'Which contacts have we emailed but not heard back from? Draft a short follow-up for each.'],
   block: ['Does Kora cover what we owe businesses today?', 'Anything open from the daily checks against Kora and Bachs?'],
-  capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about getting HMO claims paid faster.'],
+  capsule: ['Write this week’s three posts about saving for health care.', 'Draft a LinkedIn post about idle clinic cash earning in Treasury.'],
 }
 
 
