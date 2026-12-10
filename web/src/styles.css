@@ -1264,3 +1264,9 @@ button.tline-row:hover { background: var(--wash); }
 .slim .side-search { box-shadow: none; background: none; color: var(--ink-2); border-radius: 8px; }
 .slim .side-search:hover { background: var(--hover); color: var(--ink); box-shadow: none; }
 .slim .side-search .ic { width: 17px; height: 17px; }
+/* collapsed: the expand button sits on the logo and shows on hover */
+.slim .side-head { position: relative; height: 36px; flex-direction: row; justify-content: center; }
+.slim .side-head .logo { transition: opacity .15s; }
+.slim .side-head .slim-btn { position: absolute; inset: 0; margin: auto; width: 36px; height: 36px; opacity: 0; background: var(--wash); transition: opacity .15s; }
+.slim .side-head:hover .slim-btn, .slim .side-head .slim-btn:focus-visible { opacity: 1; }
+.slim .side-head:hover .logo { opacity: 0; }
