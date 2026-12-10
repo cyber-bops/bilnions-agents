@@ -492,7 +492,28 @@ export function makeApi(w: Wiring) {
     const byDay = await d.sql(
       `select to_char(started_at at time zone 'Africa/Lagos', 'YYYY-MM-DD') as day, count(*)::int runs, coalesce(sum(tokens_in + tokens_out), 0)::int tokens
          from runs where workspace_id = $1 and started_at >= $2 group by 1 order by 1`, [ws(c), since])
-    return c.json({ days, byAgent, byDay })
+    // How fast agents start: seconds from sending to the first thing the person sees
+    // (the first step, or the answer when there were no steps). Asked runs only.
+    const speedSql = (by: string) =>
+      `select ${by} count(*)::int n,
+              round(percentile_cont(0.5) within group (order by secs)::numeric, 1)::float p50,
+              round(percentile_cont(0.9) within group (order by secs)::numeric, 1)::float p90,
+              round(percentile_cont(0.99) within group (order by secs)::numeric, 1)::float p99
+         from (select r.kind, extract(epoch from (coalesce((select min(s.created_at) from steps s where s.run_id = r.id), r.finished_at) - r.started_at)) secs
+                 from runs r where r.workspace_id = $1 and r.started_at >= $2 and r.trigger = 'ask') x
+        where secs is not null and secs >= 0 ${by ? 'group by kind' : ''}`
+    const [speedAll] = await d.sql(speedSql(''), [ws(c), since])
+    const speedByAgent = await d.sql(speedSql('kind,'), [ws(c), since])
+    // How good the drafts are: what the person did with each one. Sent as written,
+    // sent after editing (the original is kept), or declined.
+    const drafts = await d.sql(
+      `select kind,
+              count(*) filter (where status in ('approved', 'sending', 'sent', 'failed') and not (payload ? 'original'))::int as_written,
+              count(*) filter (where status in ('approved', 'sending', 'sent', 'failed') and payload ? 'original')::int edited,
+              count(*) filter (where status = 'declined')::int declined,
+              count(*) filter (where status = 'pending')::int waiting
+         from approvals where workspace_id = $1 and created_at >= $2 group by kind`, [ws(c), since])
+    return c.json({ days, byAgent, byDay, speed: { all: speedAll?.n ? speedAll : null, byAgent: speedByAgent }, drafts })
   })
 
   // what is connected, read from which keys are set (never the keys themselves)
