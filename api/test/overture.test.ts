@@ -142,3 +142,19 @@ describe('what counts as a business name', () => {
     expect(await sql('select 1 from contacts')).toHaveLength(0)
   })
 })
+
+describe('jobs planned before Overture', () => {
+  it('a resumed old job asks Overture first and stops waiting on the map', async () => {
+    const d = makeDeps(fakeNet({ overpassDown: true, osm: { bbox, elements: [] } }))
+    // planned while the listings were empty: map questions only
+    const job = await createJob(d, 'zome', { kind: 'dome', objective: 'Find', area: 'Surulere, Lagos', categories: 'hospital,pharmacy', max_total: 50 })
+    await advanceJob(d, 'zome', job.id, { maxQueries: 1, maxVerify: 0, maxEnrich: 0 })
+    const [before] = await sql<{ query_matrix: { source: string }[] }>(`select query_matrix from discovery_jobs where id = $1`, [job.id])
+    expect(before.query_matrix.every((e) => (e.source ?? 'osm') === 'osm')).toBe(true)
+    await seedPlaces()
+    const r = await advanceJob(d, 'zome', job.id, { maxQueries: 6, maxVerify: 0, maxEnrich: 0 })
+    expect(r.job.status).toBe('done')
+    const names = (await sql<{ business: string }>(`select business from contacts order by business`)).map((x) => x.business)
+    expect(names).toEqual(['Boluke Pharmacy', 'Carepoint Hospitals'])
+  })
+})

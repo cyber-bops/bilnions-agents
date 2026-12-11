@@ -1066,6 +1066,20 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     }
   }
 
+  // A job planned before the Overture listings were loaded: ask Overture now,
+  // first, and close the map questions it covers instead of waiting on them.
+  const cbox = Array.isArray(cursor.box) && cursor.box.length === 4 ? (cursor.box as number[]).map(Number) as [number, number, number, number] : null
+  if (plan.length && cbox && cbox.some((v) => v !== 0) && !plan.some((e) => e.source === 'overture')) {
+    const listed = await placesInBox(d, cbox)
+    if (listed) {
+      const cats = [...new Set(plan.map((e) => e.category))]
+      for (const e of plan) if ((e.source ?? 'osm') === 'osm' && e.status === 'pending') { e.status = 'done'; e.reason = 'overture_covered'; e.found = 0 }
+      plan = [...cats.map((category, i): PlanEntry => ({ id: `ov${i}`, source: 'overture', category, area: job.area, box: cbox, depth: 0, status: 'pending', attempts: 0 })), ...plan]
+      stats.overture_listed = listed
+      stats.upgraded_to_overture = true
+    }
+  }
+
   job.status = 'running'
   job.query_matrix = plan
   job.cursor = cursor as Job['cursor']
