@@ -240,16 +240,19 @@ describe('dense areas are not silently cut off', () => {
     expect(r.job.error).toMatch(/dense area/)
   })
 
-  it('a job with unpromoted results is not "done" until they are promoted', async () => {
+  it('saves a whole batch of listings in one call, in a fixed number of statements', async () => {
     const d = dep()
     withOverpass(d, { elements: serve(population(120, ['clinic'])) })
     const job = await createJob(d, 'zome', { kind: 'dome', area: 'Lekki, Lagos', categories: 'clinic', max_total: 300 })
-    const first = await advanceJob(d, 'zome', job.id, { maxQueries: 1, maxPromote: 40, maxVerify: 0, minIntervalMs: 0 })
-    expect(first.job.status).toBe('paused')                         // all queries ran, but 80 candidates are waiting
-    const last = await runToEnd(d, job.id, { maxQueries: 1, maxPromote: 40 })
-    expect(last.job.status).toBe('done')
-    expect((last.job.stats as any).saved).toBe(120)
+    let statements = 0
+    const sql0 = d.sql
+    d.sql = (async (t: string, p?: unknown[]) => { statements++; return sql0(t, p as any) }) as typeof d.sql
+    const first = await advanceJob(d, 'zome', job.id, { maxQueries: 1, maxPromote: 40, maxVerify: 0, maxEnrich: 0, minIntervalMs: 0 })
+    expect(first.job.status).toBe('done')
+    expect((first.job.stats as any).saved).toBe(120)
+    expect(statements).toBeLessThan(40) // not six or more per listing: a Worker has about a thousand subrequests
   })
+
 })
 
 // ---------------------------------------------------------------------------
@@ -418,6 +421,17 @@ describe('resumption, failures and concurrent workers', () => {
     const r = await resumeDiscoveryJobs(d, 'zome', { jobs: 5 })
     expect(r.resumed.sort()).toEqual([Number(a.id), Number(c.id)].sort())                       // b is leased by a live worker
     for (const id of r.resumed) expect((await jobDetail(d, 'zome', id))?.job.status).toBe('done')
+  })
+
+  it('the cron also starts a queued job that was never advanced', async () => {
+    let t = new Date('2026-12-07T09:00:00Z').getTime()
+    const d = makeDeps(fakeNet({ osm: { bbox, elements: [] } }), () => new Date(t))
+    withOverpass(d, { elements: serve(population(2, ['clinic'])) })
+    const job = await createJob(d, 'zome', { kind: 'dome', area: 'Yaba, Lagos', categories: 'clinic', max_total: 20 })
+    await sql(`update discovery_jobs set updated_at = $2 where id = $1`, [job.id, new Date(t)]) // created on the test's clock
+    t += 10 * 60_000
+    expect((await resumeDiscoveryJobs(d, 'zome')).resumed).toEqual([Number(job.id)])
+    expect((await jobDetail(d, 'zome', job.id))?.job.status).toBe('done')
   })
 })
 

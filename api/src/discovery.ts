@@ -627,6 +627,124 @@ function normaliseCandidate(c: { name?: string | null; email?: string | null; ph
   return { email: k.email, domain: k.domain, phone: k.phone, name: k.name, area: k.area, dedupe_key }
 }
 
+// Listings (Overture, the map, Google) are saved in bulk: a handful of SQL
+// statements for a whole batch, whatever its size. Each statement is a Worker
+// subrequest and a Worker has about a thousand per invocation, so saving 270
+// Surulere listings one by one (six to ten statements each) ran out part way
+// and nothing was recorded. The rules are the same as for one candidate: the
+// same place, email, phone, domain or name-and-location as a saved contact (or
+// as an earlier listing in the batch) is a duplicate; a duplicate fills the
+// contact's empty phone and website; everything else is a new contact.
+export const BULK_PROMOTE = 250
+type Cand = {
+  id: number; source: string; source_ref: string | null; name: string | null; address: string | null; area: string | null
+  phone: string | null; website: string | null; email: string | null; lat: number | null; lng: number | null
+  normalised_name: string | null; normalised_domain: string | null; normalised_phone: string | null; dedupe_key: string | null; raw: Record<string, unknown>
+}
+async function promoteListed(d: Deps, ws: string, job: Job, limit: number): Promise<{ saved: number; duplicates: number; ambiguous: number }> {
+  if (limit <= 0) return { saved: 0, duplicates: 0, ambiguous: 0 }
+  const rows = await d.sql<Cand>(
+    `select id, source, source_ref, name, address, area, phone, website, email, lat, lng,
+            normalised_name, normalised_domain, normalised_phone, dedupe_key, raw
+       from discovery_candidates where workspace_id = $1 and job_id = $2 and status = 'new' and source in ('overture', 'osm', 'google') and source_ref is not null
+      order by id limit $3`, [ws, job.id, limit])
+  if (!rows.length) return { saved: 0, duplicates: 0, ambiguous: 0 }
+  const found: Found[] = rows.map((c) => ({ source_ref: c.source_ref!, name: c.name ?? '', address: c.address ?? undefined, area: c.area ?? undefined,
+    phone: c.phone ?? undefined, website: c.website ?? undefined, email: c.email ?? undefined, lat: c.lat ?? undefined, lng: c.lng ?? undefined, raw: c.raw }))
+  const keys = found.map(matchKey)
+  // 1. saved contacts that are the same business (one statement)
+  const known = await knownContacts(d, ws, found)
+  // 2. within one job, the same name from a different source is the same business (one statement)
+  const names = [...new Set(rows.map((r) => r.normalised_name).filter((x): x is string => !!x))]
+  const inJob = names.length ? await d.sql<{ id: number; normalised_name: string; source: string }>(
+    `select id, normalised_name, source from contacts where workspace_id = $1 and discovery_job_id = $2 and normalised_name = any($3::text[])`, [ws, job.id, names]) : []
+  const target: (number | null)[] = rows.map((c, i) => {
+    const k = known.get(i)
+    if (k) return Number(k)
+    const same = inJob.filter((x) => x.normalised_name === c.normalised_name)
+    return same.length === 1 && same[0].source !== c.source ? Number(same[0].id) : null
+  })
+  // 3. the same business twice in this batch: the later one follows the earlier
+  const follows: (number | null)[] = rows.map(() => null)
+  for (let i = 0; i < rows.length; i++) {
+    if (target[i]) continue
+    for (let j = 0; j < i; j++) if (!follows[j] && sameBusiness(keys[i], keys[j])) { follows[i] = j; break }
+  }
+  // same name, not provably the same place: both kept, and flagged (against saved contacts, or an earlier listing in this batch)
+  const ambiguous = rows.filter((c, i) => !target[i] && follows[i] === null && c.normalised_name &&
+    (inJob.some((x) => x.normalised_name === c.normalised_name) || rows.some((o, j) => j < i && !target[j] && follows[j] === null && o.normalised_name === c.normalised_name))).length
+  // 4. new contacts, in one statement
+  const fresh = rows.map((c, i) => ({ c, i })).filter(({ i }) => !target[i] && follows[i] === null)
+  const payload = fresh.map(({ c, i }) => {
+    const k = keys[i]
+    return { business: String(c.name ?? 'Unknown business').slice(0, 200), email: k.email, email_source: k.email ? c.source : null, phone: c.phone,
+      area: c.area ?? (c.source === 'overture' ? job.area : c.address) ?? null, website: c.website, place_id: c.source_ref, source: c.source,
+      nn: k.name, nd: k.domain, np: k.phone, es: k.email ? 'syntax_valid' : 'unknown', ps: k.phone ? 'syntax_valid' : 'unknown', wst: c.website ? 'found' : 'unknown' }
+  })
+  const inserted = payload.length ? await d.sql<{ id: number; place_id: string }>(
+    `insert into contacts (workspace_id, business, email, email_source, phone, area, website, place_id, source,
+                           normalised_name, normalised_domain, normalised_phone, email_status, phone_status, website_status, discovery_job_id)
+     select $1, x.business, x.email, x.email_source, x.phone, x.area, x.website, x.place_id, x.source, x.nn, x.nd, x.np, x.es, x.ps, x.wst, $2
+       from jsonb_to_recordset($3::jsonb) as x(business text, email text, email_source text, phone text, area text, website text, place_id text, source text,
+                                               nn text, nd text, np text, es text, ps text, wst text)
+     on conflict do nothing returning id, place_id`, [ws, job.id, JSON.stringify(payload)]) : []
+  const newIds = new Map(inserted.map((r) => [r.place_id, Number(r.id)]))
+  // a unique index refused some (that place or email is already saved): find them (one statement)
+  const refused = fresh.filter(({ c }) => !newIds.has(c.source_ref!))
+  const already = refused.length ? await d.sql<{ id: number; place_id: string | null; email: string | null }>(
+    `select id, place_id, lower(email) email from contacts where workspace_id = $1 and (place_id = any($2::text[]) or lower(email) = any($3::text[]))`,
+    [ws, refused.map(({ c }) => c.source_ref!), refused.map(({ i }) => keys[i].email).filter(Boolean)]) : []
+  const contactOf: (number | null)[] = rows.map(() => null)
+  let saved = 0, duplicates = 0
+  for (let i = 0; i < rows.length; i++) {
+    if (target[i]) { contactOf[i] = target[i]; continue }
+    if (follows[i] !== null) continue
+    const id = newIds.get(rows[i].source_ref!)
+    if (id) { contactOf[i] = id; saved++; continue }
+    const ex = already.find((r) => r.place_id === rows[i].source_ref || (keys[i].email && r.email === keys[i].email))
+    contactOf[i] = ex ? Number(ex.id) : null
+  }
+  for (let i = 0; i < rows.length; i++) if (follows[i] !== null) contactOf[i] = contactOf[follows[i]!]
+  // 5. candidates marked saved or duplicate (one statement)
+  const marks = rows.map((c, i) => ({ id: Number(c.id), cid: contactOf[i], st: newIds.get(c.source_ref!) === contactOf[i] && contactOf[i] && !target[i] && follows[i] === null ? 'saved' : 'duplicate' }))
+  duplicates = marks.filter((m) => m.st === 'duplicate').length
+  await d.sql(
+    `update discovery_candidates x set contact_id = y.cid, status = y.st, updated_at = $3
+       from jsonb_to_recordset($2::jsonb) as y(id bigint, cid bigint, st text) where x.workspace_id = $1 and x.id = y.id`, [ws, JSON.stringify(marks), d.now()])
+  // 6. duplicates fill the saved contact's empty phone and website, and say where from (two statements)
+  const fills = rows.map((c, i) => ({ c, cid: contactOf[i], st: marks[i].st })).filter((x) => x.st === 'duplicate' && x.cid && (x.c.phone || x.c.website))
+  if (fills.length) {
+    const filled = await d.sql<{ id: number; phone_was: string | null; website_was: string | null; phone: string | null; website: string | null }>(
+      `with y as (select distinct on (cid) * from jsonb_to_recordset($2::jsonb) as y(cid bigint, phone text, np text, website text) order by cid),
+            before as (select c.id, c.phone phone_was, c.website website_was from contacts c join y on y.cid = c.id where c.workspace_id = $1)
+       update contacts c set phone = coalesce(c.phone, y.phone), normalised_phone = coalesce(c.normalised_phone, y.np), website = coalesce(c.website, y.website)
+         from y, before b where c.workspace_id = $1 and c.id = y.cid and b.id = c.id and ((c.phone is null and y.phone is not null) or (c.website is null and y.website is not null))
+       returning c.id, b.phone_was, b.website_was, c.phone, c.website`,
+      [ws, JSON.stringify(fills.map((f) => ({ cid: f.cid, phone: f.c.phone, np: normalisePhone(f.c.phone), website: f.c.website })))])
+    const ev = filled.flatMap((r) => {
+      const src = fills.find((f) => f.cid === Number(r.id))!.c
+      return [!r.phone_was && r.phone ? { cid: r.id, field: 'phone', value: r.phone, source: src.source } : null,
+        !r.website_was && r.website ? { cid: r.id, field: 'website', value: r.website, source: src.source } : null].filter(Boolean)
+    })
+    if (ev.length) await d.sql(
+      `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+       select $1, y.cid, y.field, left(y.value, 500), y.source, null, 'listing', 0.6, false from jsonb_to_recordset($2::jsonb) as y(cid bigint, field text, value text, source text)`,
+      [ws, JSON.stringify(ev)])
+  }
+  // 7. evidence for the new contacts (one statement)
+  const ev = rows.flatMap((c, i) => {
+    const id = newIds.get(c.source_ref!)
+    if (!id || contactOf[i] !== id || follows[i] !== null || target[i]) return []
+    return ([['business', c.name], ['email', keys[i].email], ['phone', c.phone], ['website', c.website], ['address', c.area ?? c.address]] as [string, string | null][])
+      .filter(([, v]) => v).map(([field, value]) => ({ cid: id, field, value: String(value).slice(0, 500), source: c.source }))
+  })
+  if (ev.length) await d.sql(
+    `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+     select $1, y.cid, y.field, y.value, y.source, null, 'listing', 0.6, false from jsonb_to_recordset($2::jsonb) as y(cid bigint, field text, value text, source text)`,
+    [ws, JSON.stringify(ev)])
+  return { saved, duplicates, ambiguous }
+}
+
 async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ saved: number; duplicates: number; ambiguous: number }> {
   const rows = await d.sql<{
     id: number; source: string; source_ref: string | null; name: string | null; address: string | null; area: string | null
@@ -635,7 +753,7 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
   }>(
     `select id, source, source_ref, name, address, area, phone, website, email, lat, lng,
             normalised_name, normalised_domain, normalised_phone, dedupe_key, raw
-       from discovery_candidates where workspace_id = $1 and job_id = $2 and status = 'new'
+       from discovery_candidates where workspace_id = $1 and job_id = $2 and status = 'new' and source not in ('overture', 'osm', 'google')
       order by id limit $3`, [ws, job.id, limit])
   let saved = 0, duplicates = 0, ambiguous = 0
   for (const c of rows) {
@@ -1187,7 +1305,10 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
 
   // Stages 03-05: normalise, link or save, and verify a bounded batch.
   const room = Math.max(0, maxTotal - Number(stats.saved ?? 0))
-  const promoted = room ? await promote(d, ws, job, Math.min(Math.max(1, opts.maxPromote ?? 40), room)) : { saved: 0, duplicates: 0, ambiguous: 0 }
+  const listed = room ? await promoteListed(d, ws, job, Math.min(BULK_PROMOTE, room)) : { saved: 0, duplicates: 0, ambiguous: 0 }
+  const room2 = Math.max(0, room - listed.saved)
+  const one = room2 ? await promote(d, ws, job, Math.min(Math.max(1, opts.maxPromote ?? 40), room2)) : { saved: 0, duplicates: 0, ambiguous: 0 }
+  const promoted = { saved: listed.saved + one.saved, duplicates: listed.duplicates + one.duplicates, ambiguous: listed.ambiguous + one.ambiguous }
   stats.saved = Number(stats.saved ?? 0) + promoted.saved
   stats.duplicates = Number(stats.duplicates ?? 0) + promoted.duplicates
   stats.ambiguous = Number(stats.ambiguous ?? 0) + promoted.ambiguous
@@ -1294,7 +1415,7 @@ export async function resumeDiscoveryJobs(d: Deps, ws: string, opts: { jobs?: nu
   const idle = new Date(d.now().getTime() - (opts.idleMs ?? 3 * 60_000))
   const due = await d.sql<{ id: number }>(
     `select id from discovery_jobs
-      where workspace_id = $1 and status in ('paused', 'running') and updated_at <= $2::timestamptz
+      where workspace_id = $1 and status in ('queued', 'paused', 'running') and updated_at <= $2::timestamptz
         and (lease_until is null or lease_until < $3::timestamptz)
       order by updated_at limit $4`, [ws, idle, d.now(), Math.min(Math.max(opts.jobs ?? 2, 1), 5)])
   const resumed: number[] = [], errors: string[] = []
