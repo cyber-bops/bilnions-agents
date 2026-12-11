@@ -49,6 +49,6 @@ export async function compose(d: Deps, ws: string, m: Draft): Promise<Sent> {
     await d.sql(`delete from messages where id = $1`, [row.id])
     return { ok: false, status: 502, error: (e as Error).message }
   }
-  if (contactId) await d.sql(`update contacts set stage = case when stage = 'New' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, contactId, d.now()])
+  if (contactId) await d.sql(`update contacts set stage = case when stage = 'Sourced' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, contactId, d.now()])
   return { ok: true, id: Number(row.id) }
 }

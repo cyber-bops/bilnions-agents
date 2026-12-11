@@ -47,7 +47,7 @@ export async function file(d: Deps, ws: string, mail: { to: string; from: string
 
   if (orig?.contact_id) {
     // a reply never undoes a sign-up or a "not interested" the person set
-    await d.sql(`update contacts set stage = case when stage in ('Signed up', 'Not interested') then stage else 'Replied' end, last_touch_at = $3 where workspace_id = $1 and id = $2`,
+    await d.sql(`update contacts set stage = case when stage in ('Sourced', 'Contacted') then 'Conversation' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`,
       [ws, orig.contact_id, d.now()])
   }
   return { kind: orig ? 'reply' : 'unknown', messageId: m.id }

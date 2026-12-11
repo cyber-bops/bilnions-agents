@@ -426,7 +426,7 @@ function Schedules() {
 }
 
 const SOURCE: Record<string, string> = { osm: 'Map', tavily: 'Web', social: 'Social', import: 'Import' }
-const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
+const STAGES = ['Sourced', 'Contacted', 'Conversation', 'Signed up', 'Verified', 'First payment', 'Active', 'Treasury', 'Not interested']
 
 // One contact in a floating panel beside the list: who they are, where they
 // stand, every email with them, and a box to write to them. The list stays

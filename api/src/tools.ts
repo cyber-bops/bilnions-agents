@@ -329,12 +329,27 @@ const verifyContact: Tool = {
 
 const listContacts: Tool = {
   parallel: true,
-  spec: fn('list_contacts', 'List saved contacts, newest first, optionally by stage (New, Contacted, Replied, Signed up, Not interested).', { stage: str('Stage to filter by'), limit: { type: 'number', description: 'At most this many (default 20)' } }, []),
+  spec: fn('list_contacts', 'List saved contacts, newest first, optionally by pipeline stage (Sourced, Contacted, Conversation, Signed up, Verified, First payment, Active, Treasury, Not interested).', { stage: str('Stage to filter by'), limit: { type: 'number', description: 'At most this many (default 20)' } }, []),
   icon: 'search', step: (a) => (a.stage ? `Reading ${a.stage.toLowerCase()} contacts` : 'Reading the contact list'),
   async run(c, a) {
     const rows = await c.d.sql(`select id, business, email, area, stage from contacts where workspace_id = $1 and ($2::text is null or stage = $2) order by created_at desc limit $3`,
       [c.ws, a.stage ?? null, Math.min(Number(a.limit) || 20, 50)])
     return rows.length ? JSON.stringify(rows) : 'No contacts.'
+  },
+}
+
+// The pipeline (the merchant sales strategy): a contact moves on only when the evidence is in hand.
+const PIPELINE = ['Sourced', 'Contacted', 'Conversation', 'Signed up', 'Verified', 'First payment', 'Active', 'Treasury', 'Not interested']
+const setStage: Tool = {
+  spec: fn('set_stage', 'Move a saved contact to a pipeline stage: Sourced, Contacted, Conversation, Signed up, Verified, First payment, Active, Treasury or Not interested. Only when the evidence is in hand: a reply, the business seen in Zome, a payment.', {
+    contact_id: { type: 'number', description: 'The contact to move' }, stage: str('The stage, spelled as listed'), reason: str('What shows it, in a few words'),
+  }, ['contact_id', 'stage', 'reason']),
+  icon: 'check', step: (a) => `Moving a contact to ${a.stage}`,
+  async run(c, a) {
+    const stage = PIPELINE.find(s => s.toLowerCase() === String(a.stage ?? '').trim().toLowerCase())
+    if (!stage) return `Not a stage. Use one of: ${PIPELINE.join(', ')}.`
+    const [row] = await c.d.sql<{ business: string }>(`update contacts set stage = $3, last_touch_at = $4 where workspace_id = $1 and id = $2 returning business`, [c.ws, Number(a.contact_id), stage, c.d.now()])
+    return row ? `${row.business} is now at ${stage} (${String(a.reason ?? '').slice(0, 120)}).` : 'No such contact.'
   },
 }
 
@@ -925,8 +940,8 @@ const readWorkflow: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, setStage, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, setStage, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   capsule: [draftPost, searchWeb, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],

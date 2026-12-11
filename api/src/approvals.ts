@@ -123,7 +123,7 @@ async function sendEmail(d: Deps, ws: string, a: Approval, auto: boolean, idempo
       html: brandedHtml({ subject: p.subject, body: p.body, appUrl: appUrl(d.env), links }),
     }, idempotencyKey)
     await d.sql(`update messages set provider_id = $2, delivery_state = 'sent', provider_status = 'accepted' where workspace_id = $3 and id = $1`, [messageId, providerId, ws])
-    await d.sql(`update contacts set stage = case when stage = 'New' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, p.contact_id, d.now()])
+    await d.sql(`update contacts set stage = case when stage = 'Sourced' then 'Contacted' else stage end, last_touch_at = $3 where workspace_id = $1 and id = $2`, [ws, p.contact_id, d.now()])
     return { ok: true, providerId }
   } catch (e) {
     const ambiguous = e instanceof MailError && e.ambiguous

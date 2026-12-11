@@ -468,14 +468,14 @@ describe('replies', () => {
     return ct
   }
 
-  it('stores a reply on the thread and moves the contact to Replied', async () => {
+  it('stores a reply on the thread and moves the contact to Conversation', async () => {
     const ct = await sentTo('dr@reply.example')
     const r = await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('Dr Ade <dr@reply.example>', 'Re: Hello', 'Yes, tell me more.\r\n\r\nOn Mon, Bops wrote:\r\n> Hello'))
     expect(r.kind).toBe('reply')
     const [m] = await sql<any>(`select body, reply_to_id from messages where direction = 'in'`)
     expect(m.body).toBe('Yes, tell me more.')
     expect(Number(m.reply_to_id)).toBe(1)
-    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Conversation')
   })
 
   it('treats a reply that says "stop" as a normal reply', async () => {
@@ -484,7 +484,7 @@ describe('replies', () => {
     const r = await receive(makeDeps(), 'zome', 'replies+1@reply.usezome.com', raw('no@reply.example', 'Re: Hello', 'STOP please'))
     expect(r.kind).toBe('reply')
     expect(await sql(`select * from do_not_contact where email = 'no@reply.example'`)).toHaveLength(0)
-    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Conversation')
     expect((await sql<any>('select status from approvals'))[0].status).toBe('pending')
   })
 
@@ -535,7 +535,7 @@ describe('schedules', () => {
 
   it('does not start a disabled agent or one with no standing task', async () => {
     await sql(`update agents set enabled = false where kind = 'dome'`)
-    await sql(`update agents set schedule = 'Every day at 08:30' where kind = 'bean'`)
+    await sql(`update agents set schedule = 'Every day at 08:30', standing_task = '' where kind = 'bean'`)
     const d = makeDeps(fakeNet(), () => at('2026-12-07T07:31:00Z'))
     expect(await runDueAgents(d, 'zome')).toHaveLength(0)
   })
@@ -673,7 +673,7 @@ describe('replies through Resend', () => {
     expect(r.status).toBe(200)
     expect(r.body.result.kind).toBe('reply')
     expect((await sql<any>(`select body from messages where direction = 'in'`))[0].body).toBe('Yes please, call me.')
-    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Replied')
+    expect((await sql<any>('select stage from contacts where id = $1', [ct]))[0].stage).toBe('Conversation')
     const fwd = net.sent().at(-1)
     expect(fwd.to).toEqual(['bops@usezome.com'])
     expect(fwd.reply_to).toBe('dr@resend.example')
@@ -833,7 +833,7 @@ describe('marketing skills', () => {
     const { readFileSync } = await import('node:fs')
     await pool.query(readFileSync(new URL('../migrations/0003_marketing_skills.sql', import.meta.url).pathname, 'utf8'))
     const rows = await sql<any>(`select kind, name, length(instructions) n from skills order by kind, name`)
-    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Follow-up templates', 'bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Merchant content playbook', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Merchant-first pitch', 'dome:Outreach templates', 'dome:Prospecting', 'all:Natural writing', 'all:What Zome offers merchants', 'all:Zome thesis and how to decide'])
+    expect(rows.map((r) => `${r.kind ?? 'all'}:${r.name}`)).toEqual(['bean:Follow-up templates', 'bean:Onboarding', 'capsule:Copywriting', 'capsule:LinkedIn posts', 'capsule:Merchant content playbook', 'capsule:Social posts', 'clock:Meetings', 'dome:Cold email', 'dome:Covering an area', 'dome:Merchant-first pitch', 'dome:Outreach templates', 'dome:Prospecting', 'all:Merchant sales strategy', 'all:Natural writing', 'all:What Zome offers merchants', 'all:Zome thesis and how to decide'])
     expect(rows.every((r) => r.n <= 4000)).toBe(true)
     const net = fakeNet({ model: [{ content: 'ok' }] })
     const d = makeDeps(net)

@@ -23,7 +23,7 @@ import { catalogue, icmEnabled, selectWorkflow, manifest } from './icm'
 // The dashboard's API, all under /api. Everything but sign-in needs a session.
 
 export const MODELS = DASHBOARD_MODEL_IDS // from the registry, src/model-registry.ts
-export const STAGES = ['New', 'Contacted', 'Replied', 'Signed up', 'Not interested']
+export const STAGES = ['Sourced', 'Contacted', 'Conversation', 'Signed up', 'Verified', 'First payment', 'Active', 'Treasury', 'Not interested']
 const KINDS = ['dome', 'bean', 'block', 'capsule', 'clock']
 
 // `later` runs work after the response (waitUntil in the Worker; awaited in tests)
