@@ -928,13 +928,31 @@ const note: Tool = {
 // Each round says what it just covered ("Searched Ikate and Oniru: 14 saved so
 // far, 6 with an email"), so the person sees the work as it happens. The tool's
 // timeout is 60s, so it stops starting new rounds after about 35s.
-async function advanceSome(c: Ctx, jobId: number, budgetMs = 35_000): Promise<discovery.AdvanceResult> {
+// Every SQL statement and fetch is a Worker subrequest, and one invocation has
+// about a thousand. A discovery call loops through rounds (searches, saving,
+// page reading, checks); without a limit the rounds added up past it and the
+// whole call failed, losing its counts. Rounds stop well short of the limit,
+// leaving room for the run's own statements, and the job resumes next call.
+export const SUBREQUEST_BUDGET = 450
+const ROUND_RESERVE = 150 // the most one round is expected to use
+export type Meter = { d: Deps; used: () => number }
+export function metered(d: Deps): Meter {
+  let n = 0
+  return {
+    d: { ...d, sql: ((text: string, params?: unknown[]) => { n++; return d.sql(text, params as any) }) as Deps['sql'], fetch: ((input: any, init?: any) => { n++; return d.fetch(input, init) }) as Deps['fetch'] },
+    used: () => n,
+  }
+}
+
+async function advanceSome(c: Ctx, jobId: number, budgetMs = 35_000, meter: Meter = metered(c.d), share = SUBREQUEST_BUDGET): Promise<discovery.AdvanceResult> {
   const t0 = Date.now()
+  const start = meter.used()
+  const d = meter.d
   const round = async () => {
-    const before = await discovery.donePlaces(c.d, c.ws, jobId)
-    const r = await discovery.advanceJob(c.d, c.ws, jobId, { maxQueries: 3, maxPromote: 40, maxVerify: 3, maxEnrich: 4, concurrency: 3 })
+    const before = await discovery.donePlaces(d, c.ws, jobId)
+    const r = await discovery.advanceJob(d, c.ws, jobId, { maxQueries: 3, maxPromote: 40, maxVerify: 3, maxEnrich: 4, concurrency: 3 })
     if (c.say) {
-      const line = await discovery.progressLine(c.d, c.ws, r.job, before)
+      const line = await discovery.progressLine(d, c.ws, r.job, before)
       if (line) await c.say('search', line).catch(() => {})
     }
     return r
@@ -943,7 +961,7 @@ async function advanceSome(c: Ctx, jobId: number, budgetMs = 35_000): Promise<di
   let last = r.queries
   // a provider failure does not stop the loop while other sources still make
   // progress (OpenStreetMap timing out must not hold up Overture and the web)
-  for (let i = 0; i < 10 && r.job.status === 'paused' && (!r.error || last > 0) && !c.signal?.aborted && Date.now() - t0 < budgetMs; i++) {
+  for (let i = 0; i < 10 && r.job.status === 'paused' && (!r.error || last > 0) && !c.signal?.aborted && Date.now() - t0 < budgetMs && meter.used() + ROUND_RESERVE < SUBREQUEST_BUDGET && meter.used() - start + ROUND_RESERVE < share; i++) {
     const more = await round()
     last = more.queries
     r = { ...more, queries: r.queries + more.queries }
@@ -975,9 +993,11 @@ async function openJobs(c: Ctx): Promise<number[]> {
 async function advanceAll(c: Ctx, ids: number[]): Promise<string> {
   const share = Math.max(10_000, Math.floor(33_000 / Math.max(1, ids.length)))
   const lines: string[] = []
+  const meter = metered(c.d) // one subrequest budget for the whole call, shared by its jobs
   for (const id of ids) {
     if (c.signal?.aborted) break
-    const r = await advanceSome(c, id, share)
+    // out of budget: the rest is reported as it stands and advances on the next call
+    const r = meter.used() + ROUND_RESERVE < SUBREQUEST_BUDGET ? await advanceSome(c, id, share, meter, Math.floor(SUBREQUEST_BUDGET / ids.length)) : { job: (await discovery.jobDetail(c.d, c.ws, id))!.job, queries: 0, raw: 0, duplicates: 0, saved: 0, verified: 0 } as discovery.AdvanceResult
     await recordEvent(c.d, c.ws, c.runId, 'discovery', { job_id: id, status: r.job.status, queries: r.queries, saved: r.saved, duplicates: r.duplicates }, { turn: c.turn, attempt: c.attempt })
     const { ranked } = await discovery.rankJob(c.d, c.ws, id)
     const top = ranked.slice(0, 6).map((x, i) => `${i + 1}. ${x.business}${x.area ? ` (${x.area})` : ''}${x.email ? `, ${x.email}` : x.phone ? `, ${x.phone}` : ', no contact route yet'}`)
@@ -992,7 +1012,7 @@ const startDiscovery: Tool = {
     objective: str('What to find, in plain words'),
     area: str('District(s) and city, e.g. "Lekki, Lagos" or "Surulere and Yaba, Lagos"'),
     categories: str('Comma-separated: clinic, hospital, pharmacy, dentist, laboratory (default clinic, hospital, pharmacy)'),
-    max_total: { type: 'number', description: 'At most this many businesses per area (default 60)' },
+    max_total: { type: 'number', description: 'At most this many businesses per area (default 300)' },
     grid: { type: 'boolean', description: 'Split a dense area into four map tiles' },
   }, ['area']),
   icon: 'search', step: (a) => `Starting discovery in ${String(a.area ?? '').slice(0, 80)}`,
@@ -1013,7 +1033,13 @@ const startDiscovery: Tool = {
           order by (status <> 'done') desc, id desc limit 1`,
         [c.ws, areaKey(one), c.runId, new Date(c.d.now().getTime() - 7 * 86400_000), new Date(c.d.now().getTime() - 86400_000)])
       if (same) {
-        await c.d.sql(`update discovery_jobs set run_id = $3 where workspace_id = $1 and id = $2`, [c.ws, same.id, c.runId])
+        // continue it, with the current default limit if it was started under a lower one (it was 60)
+        const want = discovery.clampMaxTotal(a.max_total)
+        await c.d.sql(
+          `update discovery_jobs set run_id = $3,
+                  cursor = case when coalesce((cursor->>'max_total')::int, 60) < $4 then jsonb_set(cursor, '{max_total}', to_jsonb($4::int)) else cursor end,
+                  status = case when status = 'done' and coalesce((cursor->>'max_total')::int, 60) < $4 and coalesce((stats->>'saved')::int, 0) >= coalesce((cursor->>'max_total')::int, 60) then 'paused' else status end
+            where workspace_id = $1 and id = $2`, [c.ws, same.id, c.runId, want])
         ids.push(Number(same.id)); continue
       }
       const job = await discovery.createJob(c.d, c.ws, {

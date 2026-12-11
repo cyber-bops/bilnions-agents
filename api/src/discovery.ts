@@ -149,10 +149,12 @@ export function parseCategories(raw: unknown): HealthCategory[] {
   return [...out]
 }
 
+export const DEFAULT_MAX_TOTAL = 300
 export function clampMaxTotal(raw: unknown): number {
   const n = Number(raw)
-  if (!Number.isFinite(n) || n <= 0) return 60
-  return Math.min(Math.floor(n), 300)
+  // a district has a few hundred listed health businesses (Surulere about 230)
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_TOTAL
+  return Math.min(Math.floor(n), 500)
 }
 
 // The area's bounding box [south, north, west, east]: Nominatim first, Photon
@@ -1198,6 +1200,9 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     }
   }
 
+  // the limit was raised since these were set aside: ask them after all
+  if (Number(stats.saved ?? 0) < maxTotal) for (const e of plan) if (e.status === 'deferred' && e.reason === 'max_total') { e.status = 'pending'; delete e.reason }
+
   job.status = 'running'
   job.query_matrix = plan
   job.cursor = cursor as Job['cursor']
@@ -1309,14 +1314,25 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   const room2 = Math.max(0, room - listed.saved)
   const one = room2 ? await promote(d, ws, job, Math.min(Math.max(1, opts.maxPromote ?? 40), room2)) : { saved: 0, duplicates: 0, ambiguous: 0 }
   const promoted = { saved: listed.saved + one.saved, duplicates: listed.duplicates + one.duplicates, ambiguous: listed.ambiguous + one.ambiguous }
-  stats.saved = Number(stats.saved ?? 0) + promoted.saved
+  // "saved" is counted from the contacts themselves, so it is right even when an
+  // earlier call saved contacts and then failed before it could record them
+  const [{ n: savedNow }] = await d.sql<{ n: number }>(`select count(*)::int n from contacts where workspace_id = $1 and discovery_job_id = $2`, [ws, job.id])
+  stats.saved = Math.max(Number(savedNow), Number(stats.saved ?? 0) + promoted.saved)
   stats.duplicates = Number(stats.duplicates ?? 0) + promoted.duplicates
   stats.ambiguous = Number(stats.ambiguous ?? 0) + promoted.ambiguous
-  const enriched = await enrichSome(d, ws, job, Math.max(0, opts.maxEnrich ?? 4))
-  stats.enriched = Number(stats.enriched ?? 0) + enriched.read
-  stats.emails_found = Number(stats.emails_found ?? 0) + enriched.emails
-  const verified = await verifyNew(d, ws, job, Math.max(0, opts.maxVerify ?? 5))
-  stats.verified = Number(stats.verified ?? 0) + verified
+  sync()
+  await saveJob(d, ws, job, owner) // what was saved is recorded before the slower page reading and checks
+  // Reading pages and checking contacts are extras: a failure there is noted, never lost work
+  let verified = 0
+  try {
+    const enriched = await enrichSome(d, ws, job, Math.max(0, opts.maxEnrich ?? 4))
+    stats.enriched = Number(stats.enriched ?? 0) + enriched.read
+    stats.emails_found = Number(stats.emails_found ?? 0) + enriched.emails
+    verified = await verifyNew(d, ws, job, Math.max(0, opts.maxVerify ?? 5))
+    stats.verified = Number(stats.verified ?? 0) + verified
+  } catch (e) {
+    stats.extras_error = String((e as Error)?.message ?? e).slice(0, 300)
+  }
 
   // Anything left unasked is marked, with the reason, never dropped.
   const capped = Number(stats.saved ?? 0) >= maxTotal

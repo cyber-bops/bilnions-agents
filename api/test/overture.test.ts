@@ -158,3 +158,22 @@ describe('jobs planned before Overture', () => {
     expect(names).toEqual(['Boluke Pharmacy', 'Carepoint Hospitals'])
   })
 })
+
+describe('the Worker subrequest limit', () => {
+  it('one discovery call stays well under the limit and still records what it saved', async () => {
+    await seedPlaces()
+    await sql(`insert into places (id, release, name, category, phone, lat, lng) select 'b' || g, 'r', 'Bulk Clinic ' || g, 'clinic', '0803' || lpad(g::text, 7, '0'), 6.49 + g * 0.00001, 3.35 from generate_series(1, 300) g`)
+    const net = fakeNet({ overpassDown: true, osm: { bbox, elements: [] }, web: [] })
+    const base = await ctxFor(net)
+    let n = 0
+    const d = { ...base.d, sql: ((t: string, p?: unknown[]) => { n++; return base.d.sql(t, p as any) }) as typeof base.d.sql, fetch: ((i: any, x?: any) => { n++; return base.d.fetch(i, x) }) as typeof base.d.fetch }
+    const c = { ...base, d }
+    await tool('start_discovery').run(c, { area: 'Surulere and Yaba, Lagos', categories: 'clinic,hospital' })
+    expect(n).toBeLessThan(900)
+    const jobs = await sql<{ area: string; stats: any }>(`select area, stats from discovery_jobs order by id`)
+    expect(jobs).toHaveLength(2)
+    const saved = await sql<{ n: number }>(`select count(*)::int n from contacts`)
+    expect(Number(jobs[0].stats.saved) + Number(jobs[1].stats.saved)).toBe(saved[0].n) // the counts match the contacts
+    expect(saved[0].n).toBeGreaterThan(250)
+  })
+})

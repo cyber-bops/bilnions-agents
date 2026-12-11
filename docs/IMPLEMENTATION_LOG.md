@@ -478,3 +478,18 @@ details one business at a time and ran out.
 database (375 businesses in the Yaba–Surulere box; a dry run over Nigeria
 found 5,814 in 17 s).
 
+**Follow-up, the same day.** In production the Surulere and Yaba jobs saved
+contacts but reported 0, then stalled. Causes and fixes:
+
+- Saving listings one by one used six to ten SQL statements each (each a Worker
+  subrequest, about a thousand per invocation). Listings are now saved in bulk,
+  about eight statements per batch of up to 250.
+- A discovery call looped through rounds until the invocation ran out of
+  subrequests and failed, losing its counts. Calls now meter their own
+  subrequests (`SUBREQUEST_BUDGET`, shared fairly between jobs) and stop short.
+- "Saved" is counted from the contacts and recorded right after saving; page
+  reading and checks that fail are noted in `stats.extras_error`, not lost work.
+- The cron also starts queued jobs.
+- The default limit per area is 300 (it was 60, sized for OpenStreetMap); a
+  job continued under the old limit gets the new one.
+
