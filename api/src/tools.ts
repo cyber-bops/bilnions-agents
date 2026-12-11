@@ -11,6 +11,7 @@ import {
 } from './verification'
 import * as zome from './zome'
 import * as discovery from './discovery'
+import { looksLikeBusinessName, emailsIn, phonesIn } from './web-discovery'
 import { listWorkflows, manifest, readFile, describeWorkflow } from './icm'
 import { recordEvent } from './events'
 import { safeFetch, checkUrl } from './safe-fetch'
@@ -103,6 +104,19 @@ async function osmSearch(c: Ctx, what: string, area: string): Promise<Listing | 
   return { found: r.found, notes }
 }
 
+// Enough Overture listings to answer without asking a slower source
+const OVERTURE_ENOUGH = 5
+async function overtureSearch(c: Ctx, what: string, area: string): Promise<Listing | string> {
+  const resolved = await discovery.resolveAreaBox(c.d, area, { fallbackOnUnknown: false })
+  if ('error' in resolved) return resolved.error
+  const r = await discovery.placesSearch(c.d, KINDS[what] ?? KINDS.any, resolved.box, { limit: 200 })
+  if ('error' in r) return r.error
+  const release = await discovery.placesRelease(c.d)
+  const notes = [`From Overture Maps listings${release ? ` (release ${release})` : ''}: public data, so check a number before relying on it.`]
+  if (r.truncated) notes.push('There are more listings than shown here. start_discovery saves them all.')
+  return { found: r.found, notes }
+}
+
 async function googleSearch(c: Ctx, what: string, area: string): Promise<Listing | string> {
   const r = await c.d.fetch('https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
@@ -117,7 +131,7 @@ async function googleSearch(c: Ctx, what: string, area: string): Promise<Listing
 
 const searchPlaces: Tool = {
   parallel: true,
-  spec: fn('search_places', 'Find health businesses in an area. Returns name, address, phone, website, and an email when the listing has one.', {
+  spec: fn('search_places', 'Quick look at health businesses in an area (Overture Maps listings first, then the map). Returns name, address, phone, website and an email when the listing has one. Saves nothing: to save and work a whole area, use start_discovery.', {
     what: { type: 'string', enum: ['clinic', 'hospital', 'pharmacy', 'dentist', 'laboratory', 'any'], description: 'What kind of business' },
     area: str('District and city, e.g. "Lekki, Lagos"'),
   }, ['what', 'area']),
@@ -127,14 +141,21 @@ const searchPlaces: Tool = {
     const area = String(a.area ?? a.query ?? '').slice(0, 120)
     if (!area) return 'Say which area to search, like "Lekki, Lagos".'
     const what = String(a.what ?? 'any')
-    const src = c.d.env.PLACES_API_KEY ? 'google_places' : 'openstreetmap'
-    const listing = src === 'google_places' ? await googleSearch(c, what, area) : await osmSearch(c, what, area)
-    if (typeof listing === 'string') return listing
+    // Overture first: a local table, instant, with phones for most listings
+    const ov = await overtureSearch(c, what, area)
+    const useOverture = typeof ov !== 'string' && ov.found.length >= OVERTURE_ENOUGH
+    const src = useOverture ? 'overture maps' : c.d.env.PLACES_API_KEY ? 'google_places' : 'openstreetmap'
+    let listing = useOverture ? (ov as Listing) : src === 'google_places' ? await googleSearch(c, what, area) : await osmSearch(c, what, area)
+    if (typeof listing === 'string') {
+      // the other source failed, but Overture had a few: better than nothing
+      if (typeof ov !== 'string' && ov.found.length) listing = ov
+      else return listing
+    }
     // one definition of a duplicate: the same place, phone, website or email, or the same name close by.
     // Two different businesses that share a name are both kept.
     const { unique, duplicates } = discovery.dedupeFound(listing.found.filter((f) => f.name))
     const shown = unique.slice(0, SEARCH_PLACES_LIMIT)
-    if (!shown.length) return `Nothing found in ${area}. ${src === 'openstreetmap' ? 'OpenStreetMap may not list businesses there; try a nearby district or a wider area.' : ''}`
+    if (!shown.length) return `Nothing found in ${area}. ${src !== 'google_places' ? 'OpenStreetMap may not list businesses there; try a nearby district or a wider area.' : ''}`
     const notes = [...listing.notes]
     if (unique.length > shown.length) notes.push(`Showing ${shown.length} of ${unique.length} distinct businesses. start_discovery saves and ranks them all.`)
     if (duplicates) notes.push(`${duplicates} duplicate listing${duplicates === 1 ? '' : 's'} of the same business were merged.`)
@@ -152,10 +173,10 @@ const searchPlaces: Tool = {
 // wrote. Nearness to a block is not provenance. A value the model produced from
 // nowhere has no support, and the caller leaves it out.
 const SOURCE_MAP: Record<string, string> = {
-  openstreetmap: 'osm', google_places: 'google', google: 'google', 'web search': 'tavily',
+  'overture maps': 'overture', overture: 'overture', openstreetmap: 'osm', google_places: 'google', google: 'google', 'web search': 'tavily',
   tavily: 'tavily', website: 'website', 'social pages': 'social', social: 'social', email: 'email',
 }
-const SOURCE_RANK = ['website', 'osm', 'google', 'tavily', 'social', 'email']
+const SOURCE_RANK = ['website', 'overture', 'osm', 'google', 'tavily', 'social', 'email']
 function methodFor(source: string): string {
   return source === 'website' ? 'page_extract' : source === 'tavily' || source === 'social' ? 'search_snippet' : source === 'user' ? 'user_provided' : 'listing'
 }
@@ -220,6 +241,7 @@ const saveContact: Tool = {
   }, ['business']),
   icon: 'check', step: (a) => `Saving ${a.business} as a contact`,
   async run(c, a) {
+    if (!looksLikeBusinessName(String(a.business ?? ''))) return `Not saved: "${String(a.business ?? '').slice(0, 80)}" is not the name of one business (a page title, a list, a regulator or only generic words). Save the business by its own name.`
     let note = ''
     let email = a.email ? normaliseEmail(a.email) : null
     // only an address a tool actually returned in this run
@@ -329,12 +351,108 @@ const verifyContact: Tool = {
 
 const listContacts: Tool = {
   parallel: true,
-  spec: fn('list_contacts', 'List saved contacts, newest first, optionally by pipeline stage (Sourced, Contacted, Conversation, Signed up, Verified, First payment, Active, Treasury, Not interested).', { stage: str('Stage to filter by'), limit: { type: 'number', description: 'At most this many (default 20)' } }, []),
-  icon: 'search', step: (a) => (a.stage ? `Reading ${a.stage.toLowerCase()} contacts` : 'Reading the contact list'),
+  spec: fn('list_contacts', 'List saved contacts with their email and phone: the most recent ones, in the order they were added. Filter by pipeline stage, area, or what is missing. To fill in missing details, call fill_missing_details instead of searching one by one.', {
+    stage: str('Stage: Sourced, Contacted, Conversation, Signed up, Verified, First payment, Active, Treasury or Not interested'),
+    area: str('Only contacts whose area or name contains this, e.g. "Surulere"'),
+    missing: { type: 'string', enum: ['email', 'phone', 'any'], description: 'Only contacts missing an email, a phone, or either' },
+    limit: { type: 'number', description: 'At most this many (default 30, at most 100)' },
+  }, []),
+  icon: 'search', step: (a) => (a.missing ? `Finding contacts with no ${a.missing === 'any' ? 'email or phone' : a.missing}` : a.stage ? `Reading ${a.stage.toLowerCase()} contacts` : 'Reading the contact list'),
   async run(c, a) {
-    const rows = await c.d.sql(`select id, business, email, area, stage from contacts where workspace_id = $1 and ($2::text is null or stage = $2) order by created_at desc limit $3`,
-      [c.ws, a.stage ?? null, Math.min(Number(a.limit) || 20, 50)])
-    return rows.length ? JSON.stringify(rows) : 'No contacts.'
+    const limit = Math.min(Math.max(Number(a.limit) || 30, 1), 100)
+    const missing = ['email', 'phone', 'any'].includes(a.missing) ? a.missing : null
+    const where = `workspace_id = $1 and ($2::text is null or stage = $2) and ($3::text is null or area ilike $3 or business ilike $3)
+      and ($4::text is null or ($4 = 'email' and email is null) or ($4 = 'phone' and phone is null) or ($4 = 'any' and (email is null or phone is null)))`
+    const args = [c.ws, a.stage ?? null, a.area ? `%${String(a.area).replace(/[%_]/g, '').slice(0, 60)}%` : null, missing]
+    const [{ n }] = await c.d.sql<{ n: number }>(`select count(*)::int n from contacts where ${where}`, args)
+    // the newest `limit`, shown oldest first so a list reads top to bottom in the order they were added
+    const rows = await c.d.sql(`select * from (select id, business, area, email, phone, website, stage from contacts where ${where} order by id desc limit $5) x order by id`, [...args, limit])
+    if (!rows.length) return missing ? `No contacts are missing ${missing === 'any' ? 'an email or phone' : `a${missing === 'email' ? 'n' : ''} ${missing}`}.` : 'No contacts.'
+    return `${n} contact${n === 1 ? '' : 's'} match${n > rows.length ? `; showing the ${rows.length} most recent` : ''}.\n${JSON.stringify(rows)}`
+  },
+}
+
+// One call to fill in missing phones, emails and websites for many saved
+// contacts: the Overture listing of the same business first, then the
+// business's own website, then a few targeted web searches. Every value keeps
+// its source as evidence. A name the listings share with several places, and
+// a search result about a differently named business, are never used.
+const FILL_SEARCHES = 6
+const fillMissingDetails: Tool = {
+  spec: fn('fill_missing_details', 'Fill in missing phone numbers, emails and websites for saved contacts in one call: it matches the Overture listings, reads their websites and runs a few targeted searches, then saves what it finds with its source. Use it instead of searching for each business yourself. Call it again to continue with the rest.', {
+    area: str('Only contacts whose area or name contains this, e.g. "Surulere"'),
+    ids: str('Only these contact ids, comma-separated'),
+    limit: { type: 'number', description: 'How many contacts to work on (default 60, at most 150)' },
+  }, []),
+  icon: 'search', step: (a) => `Filling in missing contact details${a.area ? ` in ${String(a.area).slice(0, 40)}` : ''}`,
+  async run(c, a) {
+    const limit = Math.min(Math.max(Number(a.limit) || 60, 1), 150)
+    const ids = String(a.ids ?? '').split(/[^0-9]+/).filter(Boolean).map(Number).slice(0, 150)
+    const area = a.area ? `%${String(a.area).replace(/[%_]/g, '').slice(0, 60)}%` : null
+    const pick = await c.d.sql<{ id: number }>(
+      `select id from contacts where workspace_id = $1 and (email is null or phone is null) and stage <> 'Not interested'
+          and (cardinality($2::bigint[]) = 0 or id = any($2::bigint[])) and ($3::text is null or area ilike $3 or business ilike $3)
+        order by (filled_at is not null), id limit $4`, [c.ws, ids, area, limit])
+    const todo = pick.map((r) => Number(r.id))
+    if (!todo.length) return 'Every matching contact already has an email and a phone.'
+    // 1. the Overture listing of the same business
+    const ov = await discovery.fillFromPlaces(c.d, c.ws, todo)
+    // 2. their own websites (home, contact and about pages)
+    const pages = await discovery.enrichContacts(c.d, c.ws, todo, 10)
+    // 3. a few targeted searches for the ones still missing both
+    let searched = 0, fromSearch = 0
+    if (c.d.env.TAVILY_API_KEY) {
+      const still = await c.d.sql<{ id: number; business: string; area: string | null; email: string | null; phone: string | null }>(
+        `select id, business, area, email, phone from contacts where workspace_id = $1 and id = any($2::bigint[]) and email is null and phone is null order by id limit $3`, [c.ws, todo, FILL_SEARCHES])
+      await Promise.all(still.map(async (ct) => {
+        const key = discovery.normaliseKey(ct.business)
+        if (!key || key.length < 6) return
+        searched++
+        try {
+          const r = await c.d.fetch('https://api.tavily.com/search', {
+            method: 'POST', headers: { authorization: `Bearer ${c.d.env.TAVILY_API_KEY}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ query: `"${ct.business}" ${String(ct.area ?? 'Lagos').split(',')[0]} Lagos phone email`, max_results: 5, search_depth: 'basic', country: 'nigeria' }),
+            signal: AbortSignal.timeout(15_000),
+          })
+          if (!r.ok) return
+          const res = ((await r.json()) as { results?: { title?: string; url?: string; content?: string }[] }).results ?? []
+          // only a result whose title names this business
+          const hit = res.find((x) => discovery.nameCompatible(discovery.normaliseKey(x.title ?? ''), key) || discovery.normaliseKey(x.title ?? '').includes(key))
+          if (!hit) return
+          const text = `${hit.title ?? ''} ${hit.content ?? ''}`
+          const email = emailsIn(text)[0] ?? null
+          const phone = phonesIn(text)[0] ?? null
+          if (!email && !phone) return
+          let useEmail: string | null = email
+          if (useEmail) { const [taken] = await c.d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [c.ws, useEmail, ct.id]); if (taken) useEmail = null }
+          if (!useEmail && !phone) return
+          await c.d.sql(
+            `update contacts set phone = coalesce(phone, $3), normalised_phone = coalesce(normalised_phone, $4),
+                    email = coalesce(email, $5), email_source = case when email is null and $5::text is not null then 'tavily' else email_source end,
+                    email_status = case when email is null and $5::text is not null then 'syntax_valid' else email_status end
+              where workspace_id = $1 and id = $2`, [c.ws, ct.id, phone, phone ? normalisePhone(phone) : null, useEmail])
+          for (const [field, value] of [['phone', phone], ['email', useEmail]] as const) {
+            if (value) await c.d.sql(`insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified) values ($1, $2, $3, $4, 'tavily', $5, 'search_snippet', 0.5, false)`, [c.ws, ct.id, field, value, hit.url ?? null])
+          }
+          fromSearch++
+        } catch { /* one failed search does not stop the rest */ }
+      }))
+    }
+    await c.d.sql(`update contacts set filled_at = $3 where workspace_id = $1 and id = any($2::bigint[])`, [c.ws, todo, c.d.now()])
+    const left = await c.d.sql<{ id: number; business: string; email: string | null; phone: string | null }>(
+      `select id, business, email, phone from contacts where workspace_id = $1 and id = any($2::bigint[]) and (email is null or phone is null) order by id`, [c.ws, todo])
+    const [{ n: more }] = await c.d.sql<{ n: number }>(
+      `select count(*)::int n from contacts where workspace_id = $1 and (email is null or phone is null) and stage <> 'Not interested' and not (id = any($2::bigint[])) and ($3::text is null or area ilike $3 or business ilike $3)`, [c.ws, todo, area])
+    const byField = (f: string) => ov.filled.filter((x) => x.fields.includes(f)).length
+    const lines = [
+      `Checked ${todo.length} contact${todo.length === 1 ? '' : 's'} with a missing email or phone.`,
+      `Overture listings: matched ${ov.matched}, filled ${byField('phone')} phone${byField('phone') === 1 ? '' : 's'}, ${byField('email')} email${byField('email') === 1 ? '' : 's'}, ${byField('website')} website${byField('website') === 1 ? '' : 's'}.`,
+      `Websites read: ${pages.read}, found ${pages.emails} email${pages.emails === 1 ? '' : 's'} and ${pages.phones} phone${pages.phones === 1 ? '' : 's'}.`,
+      ...(searched ? [`Targeted searches: ${searched}, ${fromSearch} gave a phone or email.`] : []),
+      left.length ? `Still missing (${left.length}): ${left.slice(0, 25).map((x) => `${x.id} ${x.business} (no ${!x.email && !x.phone ? 'email or phone' : !x.email ? 'email' : 'phone'})`).join('; ')}${left.length > 25 ? `; and ${left.length - 25} more` : ''}. These have no public details in the listings or on their pages; a visit or call is the way to reach them.` : 'Every contact checked now has an email and a phone.',
+      more ? `${more} other contact${more === 1 ? ' is' : 's are'} still missing details: call fill_missing_details again to continue.` : '',
+    ]
+    return lines.filter(Boolean).join('\n')
   },
 }
 
@@ -822,12 +940,19 @@ async function advanceSome(c: Ctx, jobId: number, budgetMs = 35_000): Promise<di
     return r
   }
   let r = await round()
-  for (let i = 0; i < 10 && r.job.status === 'paused' && !r.error && !c.signal?.aborted && Date.now() - t0 < budgetMs; i++) {
+  let last = r.queries
+  // a provider failure does not stop the loop while other sources still make
+  // progress (OpenStreetMap timing out must not hold up Overture and the web)
+  for (let i = 0; i < 10 && r.job.status === 'paused' && (!r.error || last > 0) && !c.signal?.aborted && Date.now() - t0 < budgetMs; i++) {
     const more = await round()
+    last = more.queries
     r = { ...more, queries: r.queries + more.queries }
   }
   return r
 }
+
+// One key for an area however it is written: "Surulere, Lagos" = "surulere"
+export const areaKey = (area: string) => area.toLowerCase().replace(/\b(lagos|state|nigeria)\b/g, '').replace(/[^a-z]+/g, '')
 
 // "Surulere and Yaba", "Ikeja, Yaba & Surulere": one job per place. A city
 // name on its own ("Lagos") is the context, not another place.
@@ -859,11 +984,11 @@ async function advanceAll(c: Ctx, ids: number[]): Promise<string> {
     lines.push(`${r.job.area}: ${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${top.length ? `\nTop so far:\n${top.join('\n')}` : ''}`)
   }
   const left = (await openJobs(c)).length
-  return `${lines.join('\n\n')}\n${left ? `${left} job${left === 1 ? ' is' : 's are'} still running: call check_discovery again.` : 'Every job is finished.'} OpenStreetMap data is © OpenStreetMap contributors (ODbL). No outreach has been drafted or sent.`
+  return `${lines.join('\n\n')}\n${left ? `${left} job${left === 1 ? ' is' : 's are'} still running: call check_discovery again.` : 'Every job is finished.'} Listings from Overture Maps (CDLA Permissive 2.0) and OpenStreetMap (© OpenStreetMap contributors, ODbL). No outreach has been drafted or sent.`
 }
 
 const startDiscovery: Tool = {
-  spec: fn('start_discovery', 'Start a deterministic, resumable search for real health businesses in one or more areas ("Surulere and Yaba" makes one job each). It searches the map, the web and social pages, saves every result with its source, skips businesses already in contacts and reads their pages for emails. Calling it again for an area already being searched continues that search instead of starting another. It never sends anything.', {
+  spec: fn('start_discovery', 'Find and save the real health businesses in one or more areas ("Surulere and Yaba" makes one job each). It searches the Overture Maps listings first (most have a phone), then the web and social pages, saves every result with its source, skips businesses already in contacts and reads their pages for emails. Call it once per request; calling it again for the same area continues that job. Then call check_discovery until it says every job is finished. It never sends anything.', {
     objective: str('What to find, in plain words'),
     area: str('District(s) and city, e.g. "Lekki, Lagos" or "Surulere and Yaba, Lagos"'),
     categories: str('Comma-separated: clinic, hospital, pharmacy, dentist, laboratory (default clinic, hospital, pharmacy)'),
@@ -876,12 +1001,17 @@ const startDiscovery: Tool = {
     if (!area) return 'Say which area to search, like "Lekki, Lagos".'
     const ids: number[] = []
     for (const one of splitAreas(area)) {
-      // the same area already being searched (this run, or another in the last two hours): continue it
+      // the same area already being searched: continue it, never start a second
+      // job. "Surulere", "Surulere, Lagos" and "surulere lagos" are one area. An
+      // unfinished job from the last week continues; one finished today is reported.
       const [same] = await c.d.sql<{ id: number }>(
-        `select id from discovery_jobs where workspace_id = $1 and lower(area) = lower($2)
-            and ((run_id = $3 and status <> 'failed' and status <> 'cancelled') or (status in ('queued', 'running', 'paused') and created_at > $4))
-          order by id desc limit 1`,
-        [c.ws, one, c.runId, new Date(c.d.now().getTime() - 2 * 3600_000)])
+        `select id from discovery_jobs where workspace_id = $1
+            and regexp_replace(regexp_replace(lower(area), '\\m(lagos|state|nigeria)\\M', '', 'g'), '[^a-z]+', '', 'g') = $2
+            and ((run_id = $3 and status <> 'failed' and status <> 'cancelled')
+              or (status in ('queued', 'running', 'paused') and created_at > $4)
+              or (status = 'done' and updated_at > $5))
+          order by (status <> 'done') desc, id desc limit 1`,
+        [c.ws, areaKey(one), c.runId, new Date(c.d.now().getTime() - 7 * 86400_000), new Date(c.d.now().getTime() - 86400_000)])
       if (same) {
         await c.d.sql(`update discovery_jobs set run_id = $3 where workspace_id = $1 and id = $2`, [c.ws, same.id, c.runId])
         ids.push(Number(same.id)); continue
@@ -940,8 +1070,8 @@ const readWorkflow: Tool = {
 // Which agent gets which tools. Tidy and Ledger need Zome's own data, which
 // is not connected yet; they say so rather than guess.
 export const TOOLS: Record<string, Tool[]> = {
-  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, setStage, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
-  bean: [zomeBusinesses, zomeOverview, listContacts, setStage, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  dome: [searchPlaces, searchWeb, searchSocials, findEmail, readWebsite, startDiscovery, checkDiscovery, saveContact, verifyContact, listContacts, fillMissingDetails, setStage, readMessages, draftEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
+  bean: [zomeBusinesses, zomeOverview, listContacts, fillMissingDetails, setStage, readMessages, searchWeb, readWebsite, draftEmail, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   block: [zomeMoney, zomeMoneyChecks, zomeOverview, draftTeamEmail, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   clock: [listMeetings, addMeeting, updateMeeting, savePrep, draftMeetingEmail, readMessages, listContacts, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],
   capsule: [draftPost, searchWeb, readWebsite, readSkill, readWorkflow, updatePlan, remember, askOwner, note],

@@ -1,7 +1,20 @@
 # Integrations and boundaries
 
 Status: reviewed  
-Last reviewed: 2026-12-06
+Last reviewed: 2026-12-11
+
+## Overture Maps (first source for businesses)
+
+- What: Overture Maps Foundation's public places data. Nigerian health
+  businesses are loaded into the `places` table once a month by
+  `.github/workflows/overture-places.yml` (`api/scripts/import-overture.py`),
+  which reads only the parts of the release that cover Nigeria.
+- Used first by discovery jobs and `search_places`, because it is a local
+  table: instant, no rate limit, and most listings carry a phone. Where it lists
+  businesses in an area, discovery skips OpenStreetMap there.
+- Data: CDLA Permissive 2.0. Listings are public data and can be out of date;
+  a phone from Overture is a listing, not a verified number.
+- Boundary: read only. The Worker never downloads Overture files itself.
 
 ## OpenStreetMap (OSM)
 

@@ -4,7 +4,7 @@ A short, factual record of what has been built, what it changed, and how it was
 verified. It is not a changelog of every commit and it is not a runtime
 instruction source. PostgreSQL remains authoritative for runtime state.
 
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-11
 
 ---
 
@@ -435,3 +435,46 @@ Architecture decisions
 Behaviour changes to be aware of: an extra context block appears only when memories or unresolved task state exist; an input estimated over 6500 tokens is compacted before the call instead of after a TooBig error; side-effect tool calls now insert their `tool_calls` row at claim time with a key; identical side-effect calls in the same turn are deduplicated.
 
 Known limits: a replayed `draft_*` call does not re-increment the in-memory `approvalsMade` counter; memory conflict detection is per key, and the `remember` key is a slug of the first words, so paraphrases of one fact do not conflict; `queue.ts` itself is unchanged (recovery is called from `processQueue` in `schedule.ts`, duplicate protection is the claim plus the existing run lock); `verifyMemory` has no HTTP endpoint (a reviewed workflow must add one); no heartbeat renewal for long handler steps.
+
+---
+
+## Overture places and faster, cleaner discovery (2026-12-11)
+
+**Why:** Scout's Surulere and Yaba runs crawled at two or three searches a turn
+because OpenStreetMap kept timing out; it started a new job for the same area
+on every turn, saved page titles ("Driving directions to…", "Best labs in
+Nigeria") and regulators as contacts, then spent its turns searching for
+details one business at a time and ran out.
+
+**Implemented**
+
+- `0024_overture_places.sql`: a `places` table of Overture Maps listings
+  (Nigerian health businesses, phones in local format) and `places_imports`.
+  `api/scripts/import-overture.py` loads the newest release, reading only the
+  row groups that cover Nigeria; `.github/workflows/overture-places.yml` runs
+  it monthly. A run that finds under half of what is loaded changes nothing.
+- Discovery asks Overture first; where Overture lists the area it skips
+  OpenStreetMap. The local table does not count against the request budget.
+  Saved contacts keep `place_id = overture:<id>`.
+- `search_places` answers from Overture when it has at least five listings.
+- A provider failure no longer stops a job's in-call loop while other sources
+  make progress.
+- `start_discovery` continues any unfinished job for the same area from the
+  last week ("Surulere", "Surulere, Lagos" are one area) and reports one
+  finished today, instead of starting another.
+- `fill_missing_details`: one call fills missing phones, emails and websites
+  for many contacts (the same Overture listing, matched by id, phone or name
+  with the location agreeing; their own pages; up to six targeted searches),
+  with evidence for every value.
+- `list_contacts` filters by area and by what is missing, and lists in the
+  order contacts were added (it read newest first, so lists counted down).
+- `looksLikeBusinessName` drops directions pages, headlines, statistics,
+  regulators and generic words in web results and in `save_contact`.
+- The default run budget is 30 turns; out of turns, the agent reports what it
+  finished and what is left, without "if I could continue".
+
+**Verified:** `npm test` (499 passed, including `test/overture.test.ts`),
+`npx tsc --noEmit`, the ICM validator, and the importer against a scratch
+database (375 businesses in the Yaba–Surulere box; a dry run over Nigeria
+found 5,814 in 17 s).
+

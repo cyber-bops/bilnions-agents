@@ -23,7 +23,7 @@ const DRAFT = (): ToolPolicy => ({ risk: 'external_communication', sideEffect: t
 
 export const TOOL_POLICY: Readonly<Record<string, ToolPolicy>> = {
   search_places: READ(30_000), search_web: READ(), search_socials: READ(), find_email: READ(), read_website: READ(30_000),
-  list_contacts: READ(10_000), list_meetings: READ(10_000), read_messages: READ(10_000), read_skill: READ(5_000), read_workflow: READ(5_000),
+  list_contacts: READ(10_000), fill_missing_details: { ...WRITE(60_000), retryable: false }, list_meetings: READ(10_000), read_messages: READ(10_000), read_skill: READ(5_000), read_workflow: READ(5_000),
   // a discovery step asks OpenStreetMap, which can take 25s a query: these were cut off at 10-15s, so the
   // job ran on in the background while the model was told it had timed out, and the scout found "nothing".
   // Never retried: it advances stored work, and the job's own lease already prevents a double run.

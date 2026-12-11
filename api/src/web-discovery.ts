@@ -57,6 +57,28 @@ const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\.
 const HEALTH_RE = /\b(clinic|clinics|hospital|hospitals|medical|medicare|medics?|health|healthcare|pharmacy|pharmacies|pharmaceutic\w*|chemist|dental|dentist|dentistry|diagnostic|diagnostics|laborator\w*|lab|labs|maternity|specialist|eye|optical|optometr\w*|physiotherap\w*|imaging|scan|wellness|care)\b/i
 // Lists, guides and news, not a business
 const NOT_A_BUSINESS_RE = /\b(top \d+|\d+ best|best \d+|best (hospitals?|clinics?|pharmac\w+)|list of|near me|directory|ranking|reviews? of|how to|news|guide to|vacanc\w+|jobs?|recruit\w*|salary|wikipedia)\b|\b(hospitals|clinics|pharmacies|laboratories) in\b/i
+// Not a merchant: regulators, associations, networks and public bodies
+const NOT_A_MERCHANT_RE = /\b(council|association|society|network|federation|ministry|commission|agency|board|union|nafdac|regulat\w*|registry|government|federal|state hospital|general hospital|teaching hospital|primary health)\b/i
+// Words that say what a business is but not which one
+const GENERIC_WORDS = new Set(['the', 'a', 'an', 'and', 'of', 'in', 'for', 'at', 'best', 'top', 'nigeria', 'nigerian', 'lagos', 'information', 'info', 'services', 'service',
+  'health', 'healthcare', 'care', 'medical', 'clinic', 'clinics', 'hospital', 'hospitals', 'pharmacy', 'pharmacies', 'lab', 'labs', 'laboratory', 'laboratories',
+  'diagnostic', 'diagnostics', 'centre', 'center', 'excellence', 'online', 'ltd', 'limited', 'nig', 'plc', 'mens', 'womens', 'men', 'women'])
+
+// A name a person would recognise as one particular business. Rejects page
+// titles that are directions, headlines, statistics, regulators, or only
+// generic words ("Pharmacy", "Health Information", "Best labs in Nigeria").
+export function looksLikeBusinessName(name: string): boolean {
+  const n = String(name ?? '').replace(/\s+/g, ' ').trim()
+  if (n.length < 4 || n.length > 80) return false
+  if (/^(driving )?directions?\b|^(map|route) (to|of)\b|^how\b|^why\b|^what\b|^where\b|^when\b/i.test(n)) return false
+  if (/['"“”‘’]{1}.*\b(visited|patients|reported|says?|said)\b|\b\d{1,3}(,\d{3})+\b|\bin (19|20)\d\d\b|\bvisited\b/i.test(n)) return false
+  if (NOT_A_MERCHANT_RE.test(n)) return false
+  const words = n.toLowerCase().replace(/[^a-z0-9& ]+/g, ' ').split(/\s+/).filter(Boolean)
+  // a neighbourhood name counts ("Yaba Medical Centre" is one business); "best" or a country does not
+  const distinctive = words.filter((w) => w.length > 1 && !GENERIC_WORDS.has(w) && !/^\d+$/.test(w))
+  return distinctive.length > 0
+}
+
 // Words that page titles add after the name
 const TITLE_NOISE_RE = /\s*[|•–—·:]\s*(instagram|facebook|linkedin|home|homepage|welcome|official (site|website|page)|photos and videos|lagos|nigeria|lekki|contact us|about us)\b.*$/i
 
@@ -72,6 +94,7 @@ export function nameFromTitle(title: string): string | null {
   const name = parts.find((p) => HEALTH_RE.test(p)) ?? null
   if (!name || name.length < 4 || name.length > 80) return null
   if (NOT_A_BUSINESS_RE.test(name) || NOT_A_BUSINESS_RE.test(title)) return null
+  if (!looksLikeBusinessName(name)) return null
   return name
 }
 

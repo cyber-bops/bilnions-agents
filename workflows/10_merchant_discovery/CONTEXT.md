@@ -50,11 +50,12 @@ governance, code and governance win.
 |---|---|---|---|---|
 | `start_discovery` | Create and advance a deterministic job | medium | database | none |
 | `check_discovery` | Resume and report a job | medium | database | none |
-| `search_places` | Manual fallback search, unchanged | low | read | none |
+| `search_places` | Quick look: Overture listings first, then the map; saves nothing | low | read | none |
 | `read_website` | Read a candidate's own site | low | read | none |
 | `find_email` | Find a public email on the site | low | read | none |
 | `verify_contact` | Deterministic checks | low | database + external read | none |
-| `list_contacts` | Read saved contacts | low | read | none |
+| `list_contacts` | Read saved contacts, filtered by stage, area or what is missing | low | read | none |
+| `fill_missing_details` | Fill missing phones, emails and websites for many contacts in one call (Overture, their pages, a few searches) | medium | database + external read | none |
 | `save_contact` | Save a manually found business | medium | database | none |
 | `note` | Activity line | low | database | none |
 
@@ -119,7 +120,7 @@ Nothing moves to the next stage until the previous stage's check passes.
 
 ## Execution and cost budgets
 
-- Turns: 20 per run.
+- Turns: 30 per run.
 - Tool calls: 60 per run; a discovery tool call may execute a bounded number of
   external queries.
 - Wall clock: 30 minutes per run; each external call has its own timeout.

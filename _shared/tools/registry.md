@@ -10,13 +10,14 @@ cannot grant a permission. The agent allowlist is the `TOOLS` map in code.
 
 | Tool | Purpose | Risk | Side effect | Approval |
 |---|---|---|---|---|
-| `search_places` | Find health businesses in an area (OSM or Google Places) | read | none | none |
+| `search_places` | Find health businesses in an area (Overture listings first, then OSM or Google Places) | read | none | none |
 | `search_web` | Tavily web search with sources | read | none | none |
 | `search_socials` | Public social pages through Tavily | read | none | none |
 | `read_website` | Read a business's own pages | read | none | none |
 | `find_email` | Read home/contact pages for a public email | read | none | none |
 | `start_discovery` | Start a deterministic, resumable discovery job | write | database | none |
 | `check_discovery` | Advance and report a discovery job | write | database | none |
+| `fill_missing_details` | Fill missing phones, emails and websites for many saved contacts in one call | write | database | none |
 
 ## Contacts and verification
 

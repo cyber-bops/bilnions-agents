@@ -1,0 +1,42 @@
+# Loads Nigerian health businesses from Overture Maps into the `places` table
+# (api/scripts/import-overture.py). Overture publishes a release each month;
+# this runs a few days after, and skips a release that is already loaded.
+#
+# Needs one repository secret: DATABASE_URL, the Neon connection string (the
+# same one the Worker uses). Run it by hand from the Actions tab, with "force"
+# to reload the current release.
+name: Overture places
+
+on:
+  schedule:
+    - cron: '23 4 26 * *'   # the 26th of each month, 05:23 Lagos
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Reload even if this release is already loaded
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overture-places
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install 'pyarrow>=17' 'fsspec>=2024.6' 'aiohttp>=3.9' 'psycopg[binary]>=3.2'
+      - name: Import
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: python api/scripts/import-overture.py $FORCE

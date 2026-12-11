@@ -135,7 +135,7 @@
     }
   ],
   "agent_instructions": {
-    "dome": "Use start_discovery for a repeatable search and check_discovery to resume it. Do not draft or send outreach from discovery; report the ranked list and stop. Save a business only from a source you actually read in this run."
+    "dome": "Work in this order, each step one call where possible: start_discovery once for all the areas asked about; check_discovery until it says every job is finished; fill_missing_details for contacts still missing a phone or email (call again while it says more are left); list_contacts with missing=any to report what is still missing. Never search the web for businesses one by one, and never start a second job for an area already being searched. Do not draft or send outreach from discovery; report the ranked list and stop. Save a business only from a source you actually read in this run."
   },
   "required_schemas": [
     "discovery_jobs",
@@ -163,6 +163,7 @@
       "find_email",
       "verify_contact",
       "list_contacts",
+      "fill_missing_details",
       "save_contact",
       "note"
     ]

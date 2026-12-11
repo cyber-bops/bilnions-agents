@@ -64,6 +64,22 @@ node _tools/validate_icm.mjs
 The migrations `0008`–`0012` are additive. Apply them before deploying a Worker
 that uses discovery or run events.
 
+### Overture places (business listings for discovery)
+
+Migration `0024_overture_places.sql` adds the `places` table. Apply it before
+deploying the Worker. Then load the listings once:
+
+1. GitHub → the repository → Settings → Secrets and variables → Actions → New
+   repository secret: `DATABASE_URL`, the same Neon connection string the
+   Worker uses.
+2. Actions → **Overture places** → Run workflow. It takes about a minute and
+   loads every Nigerian health business Overture lists (about 5,800 in the
+   November 2026 release). After that it runs by itself on the 26th of each
+   month and skips a release it has already loaded.
+
+To load by hand instead: `pip install pyarrow fsspec aiohttp "psycopg[binary]"`
+then `DATABASE_URL=... python api/scripts/import-overture.py`.
+
 ## 4. The dashboard (a Worker serving static files)
 
 1. DNS: in Cloudflare, go to usezome.com → DNS and add a record. Type `AAAA`,

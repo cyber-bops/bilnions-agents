@@ -28,7 +28,7 @@ import { decisionsFor } from './decisions'
 // turn starts. A turn is short, so no request runs long enough to be cut off,
 // and the browser (or the cron, if the browser goes away) asks for the next.
 
-export const MAX_TURNS = 20
+export const MAX_TURNS = 30 // the default per-run turn budget (budget.ts DEFAULT_BUDGET.max_turns)
 const LOCK_SEC = 90
 // Every earlier run in the conversation is re-sent on every turn of this one, so each
 // one costs its tokens again on each turn. Three is enough to follow a conversation.
@@ -373,7 +373,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     }
     // out of turns: report progress honestly instead of failing
     if (run.turns >= budget.max_turns) {
-      msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. Summarise what you did, what is left from your plan, and what you would do next.' })
+      msgs.push({ role: 'user', content: 'You have used all your turns for this run. Do not call tools. In a few short lines: what you finished, with the numbers from your tool results; what is left, as a short list. Do not write what you "would do if you could continue". End with one line: Say "continue" and I will pick up from here.' })
       await heartbeat(d, ws, runId, run.attempt)
       const sum = await metered(d, { ws, runId, turn: run.turns, attempt: run.attempt, task: 'summarization', requested: a.model, decision: fixedDecision('summarization', a.model, 'pinned', 'agent-configured model') }, () => chat(d, a.model, compact(msgs, true), [], onText, { signal: cancel.signal, maxTokens: REPLY_TOKENS.answer }), (r) => ({ used: r.model, usage: r.usage, stoodInFrom: r.stoodIn?.from }))
       tin += sum.usage.prompt_tokens; tout += sum.usage.completion_tokens

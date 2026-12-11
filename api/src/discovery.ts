@@ -8,9 +8,11 @@ import { safeFetch } from './safe-fetch'
 
 // Deterministic, resumable merchant discovery.
 //
-// The engine never asks a model what it found. It asks OpenStreetMap and, when
-// web search is connected, the web and social pages of each neighbourhood
-// (web-discovery.ts: a name comes from the result's own title). It persists
+// The engine never asks a model what it found. It asks, in this order: the
+// Overture Maps listings loaded into the `places` table (monthly, see
+// api/scripts/import-overture.py), OpenStreetMap where Overture has nothing for
+// the area, and, when web search is connected, the web and social pages of each
+// neighbourhood (web-discovery.ts: a name comes from the result's own title). It persists
 // every raw element before asking the next question, computes exact-match keys,
 // links or saves a contact, attaches field-level evidence, and ranks with a
 // fixed score. A model may summarise the result, but it cannot change what was
@@ -72,7 +74,7 @@ export type Query = { category: HealthCategory; area: string; box: [number, numb
 //   failed   gave up after MAX_ATTEMPTS provider failures
 //   deferred deliberately not run: query budget or max_total reached
 export type PlanStatus = 'pending' | 'done' | 'split' | 'failed' | 'deferred'
-export type PlanSource = 'osm' | 'web' | 'social'
+export type PlanSource = 'overture' | 'osm' | 'web' | 'social'
 export type PlanEntry = Query & {
   id: string
   source?: PlanSource     // absent on plans from before web search: OpenStreetMap
@@ -216,8 +218,16 @@ export function tiles(box: [number, number, number, number]): { label: string; b
 // provider outage) therefore leaves an even gap, not a missing category or a
 // missing corner of the map. The order is deterministic, so a resumed job asks
 // the same questions in the same order.
-export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false, web = false): PlanEntry[] {
+export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false, web = false, overture: 'off' | 'first' | 'only_map' = 'off'): PlanEntry[] {
   const cats = [...new Set(categories)]
+  // Overture first: it is a local table, answers in milliseconds and lists far
+  // more Lagos businesses (with phones) than OpenStreetMap. Where it covers the
+  // area ('only_map'), it replaces the OpenStreetMap questions entirely.
+  if (overture !== 'off') {
+    const rest = buildQueryMatrix(area, box, categories, grid, web).filter((e) => overture === 'first' || e.source !== 'osm')
+    const ov: PlanEntry[] = cats.map((category) => ({ id: '', source: 'overture', category, area, box, depth: 0, status: 'pending', attempts: 0 }))
+    return [...ov, ...rest].map((e, i) => ({ ...e, id: `q${i}` }))
+  }
   const areas = grid ? tiles(box).map((t) => ({ label: `${area} (${t.label})`, tile: t.label, box: t.box })) : [{ label: area, tile: undefined as string | undefined, box }]
   const out: PlanEntry[] = []
   for (let round = 0; round < cats.length; round++) {
@@ -352,6 +362,60 @@ export async function overpassSearch(
   return { found, provider, truncated: elements.length >= limit }
 }
 
+// --- Overture Maps (the places table) --------------------------------------
+
+export const PLACES_LIMIT = 400 // rows one places question may return before the box is divided
+
+// How many listed places fall in a box; 0 when the table is missing or empty.
+export async function placesInBox(d: Deps, box: [number, number, number, number]): Promise<number> {
+  const [s, n, w, e] = box
+  try {
+    const [r] = await d.sql<{ n: number }>(`select count(*)::int n from places where lat between $1 and $2 and lng between $3 and $4`, [s, n, w, e])
+    return Number(r?.n ?? 0)
+  } catch { return 0 } // table not migrated yet: Overture is simply not available
+}
+
+// The newest Overture release loaded, for reports and notes.
+export async function placesRelease(d: Deps): Promise<string | null> {
+  try {
+    const [r] = await d.sql<{ release: string }>(`select release from places_imports where finished_at is not null and error is null order by finished_at desc limit 1`)
+    return r?.release ?? null
+  } catch { return null }
+}
+
+const placeCats = (c: HealthCategory | HealthCategory[]) => [...new Set((Array.isArray(c) ? c : [c]).map((x) => (x === 'doctors' ? 'clinic' : x)))]
+
+// Overture listings in a box, best listings first. Same Found shape as the
+// map and web sources, so deduplication and saving are shared.
+export async function placesSearch(d: Deps, category: HealthCategory | HealthCategory[], box: [number, number, number, number], opts: { limit?: number } = {}): Promise<{ found: Found[]; provider: string; truncated: boolean } | { error: string }> {
+  const [s, n, w, e] = box
+  const limit = opts.limit ?? PLACES_LIMIT
+  let rows: { id: string; name: string; category: string; address: string | null; locality: string | null; phone: string | null; phone2: string | null; email: string | null; website: string | null; socials: unknown; lat: number; lng: number; confidence: number | null; release: string }[]
+  try {
+    rows = await d.sql(
+      `select id, name, category, address, locality, phone, phone2, email, website, socials, lat, lng, confidence, release
+         from places where category = any($1::text[]) and lat between $2 and $3 and lng between $4 and $5
+        order by confidence desc nulls last, id limit $6`, [placeCats(category), s, n, w, e, limit + 1])
+  } catch {
+    return { error: 'The Overture listings are not loaded yet (run the Overture places import).' }
+  }
+  const found: Found[] = rows.slice(0, limit).map((r) => {
+    const socials = Array.isArray(r.socials) ? (r.socials as string[]) : []
+    return {
+      source_ref: `overture:${r.id}`,
+      name: r.name,
+      address: r.address ?? undefined,
+      area: r.locality && !/^(lagos|lagos state|nigeria)$/i.test(r.locality) ? r.locality : undefined,
+      phone: r.phone ?? undefined,
+      website: r.website ?? socials.find((x) => /instagram|facebook/i.test(x)) ?? undefined,
+      email: r.email ?? undefined,
+      lat: Number(r.lat), lng: Number(r.lng),
+      raw: { overture_id: r.id, category: r.category, phone2: r.phone2, socials, confidence: r.confidence, release: r.release },
+    }
+  })
+  return { found, provider: 'overture', truncated: rows.length > limit }
+}
+
 const webToFound = (w: WebFound): Found => ({ source_ref: w.source_ref, name: w.name, area: w.area, website: w.website, email: w.email, phone: w.phone, raw: w.raw })
 
 // --- one definition of "the same business" ---------------------------------
@@ -392,6 +456,8 @@ export function matchKey(c: { source_ref?: string | null; place_id?: string | nu
     lng: c.lng ?? null,
   }
 }
+
+export const normaliseKey = (x: string | null | undefined) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
 
 export function nameCompatible(a: string | null, b: string | null): boolean {
   if (!a || !b) return false
@@ -574,7 +640,7 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
   let saved = 0, duplicates = 0, ambiguous = 0
   for (const c of rows) {
     const k = matchKey(c)
-    const place = c.source === 'osm' || c.source === 'google' ? c.source_ref : null
+    const place = c.source === 'osm' || c.source === 'google' || c.source === 'overture' ? c.source_ref : null
 
     // Saved contacts that share any key with this candidate; the shared
     // matcher decides which, if any, is the same business.
@@ -623,7 +689,7 @@ async function promote(d: Deps, ws: string, job: Job, limit: number): Promise<{ 
                              normalised_name, normalised_domain, normalised_phone, email_status, phone_status, website_status, discovery_job_id)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        on conflict do nothing returning id`,
-      [ws, String(c.name ?? 'Unknown business').slice(0, 200), k.email, k.email ? c.source : null, c.phone ?? null, c.area ?? c.address ?? null,
+      [ws, String(c.name ?? 'Unknown business').slice(0, 200), k.email, k.email ? c.source : null, c.phone ?? null, c.area ?? (c.source === 'overture' ? job.area : c.address) ?? null,
         c.website ?? null, place, c.source, k.name, k.domain, k.phone, status.email, status.phone, status.website, job.id])
     if (!inserted.length) {
       // a unique index (same email or place id) refused it: that contact exists
@@ -692,6 +758,21 @@ export async function enrichSome(d: Deps, ws: string, job: Job, limit: number): 
     `select id, website, phone from contacts
       where workspace_id = $1 and discovery_job_id = $2 and email is null and website is not null and enriched_at is null
       order by id limit $3`, [ws, job.id, limit])
+  return readPages(d, ws, rows)
+}
+
+// The same page reading for any saved contacts (fill_missing_details), not
+// only one job's: those without an email whose website has not been read yet.
+export async function enrichContacts(d: Deps, ws: string, ids: number[], limit: number): Promise<{ read: number; emails: number; phones: number }> {
+  if (!ids.length || limit <= 0) return { read: 0, emails: 0, phones: 0 }
+  const rows = await d.sql<{ id: number; website: string; phone: string | null }>(
+    `select id, website, phone from contacts
+      where workspace_id = $1 and id = any($2::bigint[]) and email is null and website is not null and enriched_at is null
+      order by id limit $3`, [ws, ids, limit])
+  return readPages(d, ws, rows)
+}
+
+async function readPages(d: Deps, ws: string, rows: { id: number; website: string; phone: string | null }[]): Promise<{ read: number; emails: number; phones: number }> {
   let emails = 0, phones = 0
   await Promise.all(rows.map(async (ct) => {
     let text = '', from = ct.website, source = 'website'
@@ -742,6 +823,75 @@ export async function enrichSome(d: Deps, ws: string, job: Job, limit: number): 
     if (phone) phones++
   }))
   return { read: rows.length, emails, phones }
+}
+
+// Fill saved contacts' missing phone, website and email from the Overture
+// listing of the same business. The listing must be the same place: the same
+// Overture id, the same phone, or the same name with the location agreeing
+// (within about 1.5 km, or the contact's area named in the listing's address).
+// A name shared by several listings with nothing to tell them apart is left
+// alone: a wrong number is worse than none.
+export async function fillFromPlaces(d: Deps, ws: string, ids: number[]): Promise<{ matched: number; filled: { id: number; business: string; fields: string[] }[] }> {
+  if (!ids.length) return { matched: 0, filled: [] }
+  const cts = await d.sql<{ id: number; business: string; place_id: string | null; email: string | null; phone: string | null; website: string | null; area: string | null; normalised_phone: string | null; lat: number | null; lng: number | null }>(
+    `select c.id, c.business, c.place_id, c.email, c.phone, c.website, c.area, c.normalised_phone, dc.lat, dc.lng
+       from contacts c
+       left join lateral (select lat, lng from discovery_candidates x where x.contact_id = c.id and x.lat is not null order by x.id limit 1) dc on true
+      where c.workspace_id = $1 and c.id = any($2::bigint[])`, [ws, ids])
+  const key = (x: string | null) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+  const names = [...new Set(cts.map((c) => key(c.business)).filter((k) => k.length >= 6))]
+  const phones = [...new Set(cts.map((c) => c.normalised_phone ?? normalisePhone(c.phone)).filter((x): x is string => !!x))]
+  const pids = cts.map((c) => (c.place_id?.startsWith('overture:') ? c.place_id.slice(9) : null)).filter((x): x is string => !!x)
+  type P = { id: string; name: string; address: string | null; locality: string | null; phone: string | null; phone2: string | null; email: string | null; website: string | null; socials: unknown; lat: number; lng: number; release: string }
+  let places: P[] = []
+  try {
+    places = await d.sql<P>(
+      `select id, name, address, locality, phone, phone2, email, website, socials, lat, lng, release from places
+        where id = any($1::text[]) or phone = any($2::text[]) or phone2 = any($2::text[]) or regexp_replace(lower(name), '[^a-z0-9]+', '', 'g') = any($3::text[])
+        limit 2000`, [pids, phones, names])
+  } catch { return { matched: 0, filled: [] } } // listings not loaded
+  const near = (c: { lat: number | null; lng: number | null }, p: P) => c.lat != null && c.lng != null && Math.abs(c.lat - p.lat) < 0.014 && Math.abs(c.lng - p.lng) < 0.014
+  const areaWord = (c: { area: string | null }) => key(String(c.area ?? '').split(/[,(]/)[0])
+  let matched = 0
+  const filled: { id: number; business: string; fields: string[] }[] = []
+  for (const c of cts) {
+    const pid = c.place_id?.startsWith('overture:') ? c.place_id.slice(9) : null
+    const ph = c.normalised_phone ?? normalisePhone(c.phone)
+    let p = (pid && places.find((x) => x.id === pid)) || (ph && places.find((x) => x.phone === ph || x.phone2 === ph)) || null
+    if (!p) {
+      const same = places.filter((x) => key(x.name) === key(c.business) && key(c.business).length >= 6)
+      const located = same.filter((x) => near(c, x) || (areaWord(c).length >= 4 && key(`${x.address ?? ''} ${x.locality ?? ''}`).includes(areaWord(c))))
+      p = located.length === 1 ? located[0] : null
+    }
+    if (!p) continue
+    matched++
+    const socials = Array.isArray(p.socials) ? (p.socials as string[]) : []
+    const website = p.website ?? socials.find((x) => /instagram|facebook/i.test(x)) ?? null
+    let email = !c.email && p.email ? normaliseEmail(p.email) : null
+    if (email) {
+      const [taken] = await d.sql(`select 1 from contacts where workspace_id = $1 and lower(email) = $2 and id <> $3`, [ws, email, c.id])
+      if (taken) email = null
+    }
+    const phone = !c.phone && p.phone ? p.phone : null
+    const site = !c.website && website ? website : null
+    const fields = [phone && 'phone', email && 'email', site && 'website'].filter(Boolean) as string[]
+    if (!fields.length) continue
+    await d.sql(
+      `update contacts set phone = coalesce(phone, $3), normalised_phone = coalesce(normalised_phone, $4), website = coalesce(website, $5),
+              normalised_domain = coalesce(normalised_domain, $7),
+              email = coalesce(email, $6), email_source = case when email is null and $6::text is not null then 'overture' else email_source end,
+              email_status = case when email is null and $6::text is not null then 'syntax_valid' else email_status end
+        where workspace_id = $1 and id = $2`,
+      [ws, c.id, phone, phone ? normalisePhone(phone) : null, site, email, site && !isSocialUrl(site) ? businessDomain(site) : null])
+    for (const [field, value] of [['phone', phone], ['email', email], ['website', site]] as const) {
+      if (!value) continue
+      await d.sql(
+        `insert into contact_evidence (workspace_id, contact_id, field, value, source, source_url, method, confidence, verified)
+         values ($1, $2, $3, $4, 'overture', $5, 'listing', 0.6, false)`, [ws, c.id, field, value.slice(0, 500), `overture:${p.id}`])
+    }
+    filled.push({ id: Number(c.id), business: c.business, fields })
+  }
+  return { matched, filled }
 }
 
 async function verifyNew(d: Deps, ws: string, job: Job, limit: number): Promise<number> {
@@ -904,8 +1054,10 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
       await saveJob(d, ws, job, owner, true)
       return empty(job, job.error)
     }
-    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid, web)
-    if (resolved.provider === 'none') plan = plan.filter((e) => e.source !== 'osm')
+    const listed = resolved.provider === 'none' ? 0 : await placesInBox(d, resolved.box)
+    stats.overture_listed = listed
+    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid, web, listed ? 'only_map' : 'off')
+    if (resolved.provider === 'none') plan = plan.filter((e) => e.source !== 'osm' && e.source !== 'overture')
     cursor.next = 0; cursor.box = resolved.box; cursor.provider = resolved.provider
     if (!plan.length) {
       job.status = 'failed'; job.error = 'No queries to run.'
@@ -946,6 +1098,7 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     const n = Math.min(concurrency, perCall - issued, budget - Number(stats.requests ?? 0), pending.length)
     const batch = pending.slice(0, n).map((x) => x.e)
     const results = await Promise.all(batch.map(async (q): Promise<{ found: Found[]; provider: string; truncated: boolean } | { error: string }> => {
+      if (q.source === 'overture') return placesSearch(d, q.category, q.box) // a local table: no rate limit
       await slot()
       if ((q.source ?? 'osm') === 'osm') return overpassSearch(d, q.category, q.box)
       const w = await webSearch(d, q.q ?? `${sayCategory(q.category)} ${q.area}`, q.source === 'social' ? 'social' : 'web', q.place ?? q.area)
@@ -955,7 +1108,8 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     }))
     issued += batch.length
     for (const q of batch) triedThisCall.add(q.id)
-    stats.requests = Number(stats.requests ?? 0) + batch.length
+    // the request budget limits calls to outside providers; the local table is free
+    stats.requests = Number(stats.requests ?? 0) + batch.filter((q) => q.source !== 'overture').length
 
     for (let bi = 0; bi < batch.length; bi++) {
       const q = batch[bi], result = results[bi]
@@ -979,7 +1133,7 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
       const rowsIn = result.found.map((f) => {
         const nk = normaliseCandidate(f)
         // a social page is labelled social whichever question found it
-        const source = src === 'osm' ? 'osm' : f.source_ref.startsWith('social:') ? 'social' : 'tavily'
+        const source = src === 'osm' || src === 'overture' ? src : f.source_ref.startsWith('social:') ? 'social' : 'tavily'
         return { source, source_ref: f.source_ref, raw: f.raw, name: f.name, address: f.address ?? null, area: f.area ?? null, phone: f.phone ?? null,
           website: f.website ?? null, email: f.email ?? null, lat: f.lat ?? null, lng: f.lng ?? null,
           normalised_name: nk.name, normalised_domain: nk.domain, normalised_phone: nk.phone, dedupe_key: nk.dedupe_key }
@@ -1004,7 +1158,7 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
         if (q.depth < MAX_SPLIT_DEPTH && plan.length + 4 <= PLAN_HARD_CAP) {
           q.status = 'split'
           for (const [k, t] of tiles(q.box).entries()) {
-            plan.push({ id: `${q.id}.${k}`, category: q.category, area: `${q.area}/${t.label}`, box: t.box, tile: t.label, depth: q.depth + 1, parent: q.id, status: 'pending', attempts: 0 })
+            plan.push({ id: `${q.id}.${k}`, source: q.source, category: q.category, area: `${q.area}/${t.label}`, box: t.box, tile: t.label, depth: q.depth + 1, parent: q.id, status: 'pending', attempts: 0 })
           }
         } else {
           q.status = 'done'; q.truncated = true
@@ -1201,9 +1355,9 @@ function placesDone(plan: PlanEntry[]): Set<string> {
 }
 
 async function jobCounts(d: Deps, ws: string, jobId: number) {
-  const [c] = await d.sql<{ saved: number; email: number; phone: number; osm: number; web: number; social: number }>(
+  const [c] = await d.sql<{ saved: number; email: number; phone: number; overture: number; osm: number; web: number; social: number }>(
     `select count(*)::int saved, count(email)::int email, count(phone)::int phone,
-            count(*) filter (where source = 'osm')::int osm, count(*) filter (where source = 'tavily')::int web,
+            count(*) filter (where source = 'overture')::int overture, count(*) filter (where source = 'osm')::int osm, count(*) filter (where source = 'tavily')::int web,
             count(*) filter (where source = 'social')::int social
        from contacts where workspace_id = $1 and discovery_job_id = $2`, [ws, jobId])
   return c
@@ -1236,7 +1390,7 @@ export async function runReport(d: Deps, ws: string, runId: number): Promise<str
     const done = placesDone(plan)
     const all = [...new Set(plan.map((e) => e.place ?? e.area).filter(Boolean) as string[])]
     const left = all.filter((p) => !done.has(p))
-    const sources = [c.osm && `map ${c.osm}`, c.web && `web ${c.web}`, c.social && `social ${c.social}`].filter(Boolean).join(' · ')
+    const sources = [c.overture && `Overture ${c.overture}`, c.osm && `map ${c.osm}`, c.web && `web ${c.web}`, c.social && `social ${c.social}`].filter(Boolean).join(' · ')
     const [{ known }] = await d.sql<{ known: number }>(
       `select count(distinct x.contact_id)::int known from discovery_candidates x join contacts k on k.id = x.contact_id
         where x.workspace_id = $1 and x.job_id = $2 and x.status = 'duplicate' and k.discovery_job_id is distinct from $2`, [ws, job.id])

@@ -14,7 +14,7 @@ export type RunBudget = {
 }
 
 export const DEFAULT_BUDGET: RunBudget = {
-  max_turns: 20,
+  max_turns: 30,
   max_tool_calls: 60,
   max_tokens: 0,
   max_wall_seconds: 30 * 60,
