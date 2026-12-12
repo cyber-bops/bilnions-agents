@@ -1004,7 +1004,7 @@ async function advanceAll(c: Ctx, ids: number[]): Promise<string> {
     lines.push(`${r.job.area}: ${discovery.jobLine(r.job)}${r.error ? ` ${r.error}` : ''}${top.length ? `\nTop so far:\n${top.join('\n')}` : ''}`)
   }
   const left = (await openJobs(c)).length
-  return `${lines.join('\n\n')}\n${left ? `${left} job${left === 1 ? ' is' : 's are'} still running: call check_discovery again.` : 'Every job is finished.'} Listings from Overture Maps (CDLA Permissive 2.0) and OpenStreetMap (© OpenStreetMap contributors, ODbL). No outreach has been drafted or sent.`
+  return `${lines.join('\n\n')}\n${left ? `${left} job${left === 1 ? ' is' : 's are'} still running: call check_discovery again.` : 'Every job is finished. Next: call fill_missing_details once to add emails and websites, then report.'} Listings from Overture Maps (CDLA Permissive 2.0) and OpenStreetMap (© OpenStreetMap contributors, ODbL). No outreach has been drafted or sent.`
 }
 
 const startDiscovery: Tool = {

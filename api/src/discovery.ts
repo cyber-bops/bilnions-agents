@@ -220,13 +220,16 @@ export function tiles(box: [number, number, number, number]): { label: string; b
 // provider outage) therefore leaves an even gap, not a missing category or a
 // missing corner of the map. The order is deterministic, so a resumed job asks
 // the same questions in the same order.
-export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false, web = false, overture: 'off' | 'first' | 'only_map' = 'off'): PlanEntry[] {
+export function buildQueryMatrix(area: string, box: [number, number, number, number], categories: HealthCategory[], grid = false, web = false, overture: 'off' | 'first' | 'only_map' | 'only' = 'off'): PlanEntry[] {
   const cats = [...new Set(categories)]
   // Overture first: it is a local table, answers in milliseconds and lists far
   // more Lagos businesses (with phones) than OpenStreetMap. Where it covers the
-  // area ('only_map'), it replaces the OpenStreetMap questions entirely.
+  // area ('only_map'), it replaces the OpenStreetMap questions entirely; where it
+  // lists plenty ('only'), the per-neighbourhood web searches too: they took
+  // dozens of slow calls to add a handful of names. Emails come afterwards,
+  // from fill_missing_details reading the businesses' own pages.
   if (overture !== 'off') {
-    const rest = buildQueryMatrix(area, box, categories, grid, web).filter((e) => overture === 'first' || e.source !== 'osm')
+    const rest = overture === 'only' ? [] : buildQueryMatrix(area, box, categories, grid, web).filter((e) => overture === 'first' || e.source !== 'osm')
     const ov: PlanEntry[] = cats.map((category) => ({ id: '', source: 'overture', category, area, box, depth: 0, status: 'pending', attempts: 0 }))
     return [...ov, ...rest].map((e, i) => ({ ...e, id: `q${i}` }))
   }
@@ -366,6 +369,8 @@ export async function overpassSearch(
 
 // --- Overture Maps (the places table) --------------------------------------
 
+// Enough Overture listings in an area that searching the web for more is not worth the wait
+export const OVERTURE_PLENTY = 20
 export const PLACES_LIMIT = 400 // rows one places question may return before the box is divided
 
 // How many listed places fall in a box; 0 when the table is missing or empty.
@@ -1176,7 +1181,7 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
     }
     const listed = resolved.provider === 'none' ? 0 : await placesInBox(d, resolved.box)
     stats.overture_listed = listed
-    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid, web, listed ? 'only_map' : 'off')
+    plan = buildQueryMatrix(job.area, resolved.box, job.categories?.length ? job.categories : parseCategories(job.categories), grid, web, listed >= OVERTURE_PLENTY ? 'only' : listed ? 'only_map' : 'off')
     if (resolved.provider === 'none') plan = plan.filter((e) => e.source !== 'osm' && e.source !== 'overture')
     cursor.next = 0; cursor.box = resolved.box; cursor.provider = resolved.provider
     if (!plan.length) {
@@ -1348,7 +1353,13 @@ async function advanceClaimed(d: Deps, ws: string, jobId: number, owner: string,
   const pendingLeft = plan.some((e) => e.status === 'pending')
   const [{ n: unread }] = await d.sql<{ n: string }>(`select count(*) n from contacts where workspace_id = $1 and discovery_job_id = $2 and email is null and website is not null and enriched_at is null`, [ws, job.id])
   // pages still to read count only when this caller reads pages (maxEnrich 0 turns reading off)
-  const workLeft = pendingLeft || (!capped && Number(waiting) > 0) || ((opts.maxEnrich ?? 4) > 0 && Number(unread) > 0)
+  // Done when every question is answered and every result saved. Reading
+  // websites for emails is not a reason to keep a job open: 4 pages a call
+  // over 200 saved businesses kept Scout "continuing discovery" for dozens of
+  // calls. Pages still to read are left to fill_missing_details. (Jobs with
+  // only a few web results still read theirs before finishing, as before.)
+  const fewToRead = Number(unread) > 0 && Number(unread) <= 8
+  const workLeft = pendingLeft || (!capped && Number(waiting) > 0) || ((opts.maxEnrich ?? 4) > 0 && fewToRead)
   job.status = workLeft ? 'paused' : 'done'
   const c = planSummary(plan)
   stats.coverage = c.complete && !workLeft ? 'complete' : workLeft ? 'in_progress' : 'partial'

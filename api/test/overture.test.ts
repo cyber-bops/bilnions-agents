@@ -176,4 +176,20 @@ describe('the Worker subrequest limit', () => {
     expect(Number(jobs[0].stats.saved) + Number(jobs[1].stats.saved)).toBe(saved[0].n) // the counts match the contacts
     expect(saved[0].n).toBeGreaterThan(250)
   })
+
+  it('an area Overture lists well is searched and saved in one call, with no web searches', async () => {
+    await seedPlaces()
+    await sql(`insert into places (id, release, name, category, phone, lat, lng) select 'c' || g, 'r', 'Quick Clinic ' || g, 'clinic', '0805' || lpad(g::text, 7, '0'), 6.49 + g * 0.0001, 3.35 from generate_series(1, 40) g`)
+    const net = fakeNet({ overpassDown: true, osm: { bbox, elements: [] }, web: [{ title: 'Slow Web Clinic', url: 'https://slow.example', content: '' }] })
+    const c = await ctxFor(net)
+    c.d.env.TAVILY_API_KEY = 'test'
+    const out = await tool('start_discovery').run(c, { area: 'Surulere, Lagos', categories: 'clinic,hospital,pharmacy,laboratory' })
+    expect(out).toContain('Every job is finished')
+    expect(out).toContain('fill_missing_details')
+    const [job] = await sql<{ status: string; query_matrix: { source: string }[] }>(`select status, query_matrix from discovery_jobs`)
+    expect(job.status).toBe('done')
+    expect(job.query_matrix.every((e) => e.source === 'overture')).toBe(true)
+    expect(net.calls.some((x) => x.url.includes('tavily.com/search'))).toBe(false)
+    expect((await sql<{ n: number }>(`select count(*)::int n from contacts`))[0].n).toBe(43)
+  })
 })
