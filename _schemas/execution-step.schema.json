@@ -19,56 +19,187 @@
     "observability"
   ],
   "properties": {
-    "id": { "type": "string", "pattern": "^[0-9]{2}_[a-z0-9_]+$" },
-    "name": { "type": "string", "minLength": 1 },
-    "execution": { "enum": ["DETERMINISTIC", "LLM", "HYBRID", "HUMAN_APPROVAL"] },
-    "input": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-    "output": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-    "validation": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9]{2}_[a-z0-9_]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "execution": {
+      "enum": [
+        "DETERMINISTIC",
+        "LLM",
+        "HYBRID",
+        "HUMAN_APPROVAL"
+      ]
+    },
+    "input": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "output": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "validation": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "failure": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["persist", "retry", "report"],
+      "required": [
+        "persist",
+        "retry",
+        "report"
+      ],
       "properties": {
-        "persist": { "type": "string", "minLength": 1 },
-        "retry": { "type": "string", "minLength": 1 },
-        "report": { "type": "string", "minLength": 1 }
+        "persist": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
-    "retry": { "type": "integer", "minimum": 0, "maximum": 10 },
-    "side_effect": {
-      "enum": ["none", "read", "database_write", "external_read", "external_send", "financial"]
+    "retry": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
     },
-    "approval": { "enum": ["none", "required", "conditional"] },
+    "side_effect": {
+      "enum": [
+        "none",
+        "read",
+        "database_write",
+        "external_read",
+        "external_send",
+        "financial"
+      ]
+    },
+    "approval": {
+      "enum": [
+        "none",
+        "required",
+        "conditional"
+      ]
+    },
     "budget": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tool_calls", "wall_clock_seconds", "tokens"],
+      "required": [
+        "tool_calls",
+        "wall_clock_seconds",
+        "tokens"
+      ],
       "properties": {
-        "tool_calls": { "type": "integer", "minimum": 0 },
-        "wall_clock_seconds": { "type": "integer", "minimum": 0 },
-        "tokens": { "type": "integer", "minimum": 0 }
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wall_clock_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "observability": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["events", "tool_calls"],
+      "required": [
+        "events",
+        "tool_calls"
+      ],
       "properties": {
-        "events": { "type": "array", "items": { "type": "string" } },
-        "tool_calls": { "type": "boolean" }
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tool_calls": {
+          "type": "boolean"
+        }
       }
     },
-    "stage": { "type": "string" }
+    "stage": {
+      "type": "string"
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tools",
+        "step"
+      ],
+      "description": "How the runner follows this stage: the step shown to the person, the tools that complete it, and text a tool result must contain for the stage to count as done.",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "step": {
+          "type": "string",
+          "minLength": 1
+        },
+        "done_when_output": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
   },
   "allOf": [
     {
       "if": {
-        "properties": { "side_effect": { "enum": ["external_send", "financial"] } },
-        "required": ["side_effect"]
+        "properties": {
+          "side_effect": {
+            "enum": [
+              "external_send",
+              "financial"
+            ]
+          }
+        },
+        "required": [
+          "side_effect"
+        ]
       },
       "then": {
-        "properties": { "approval": { "enum": ["required", "conditional"] } }
+        "properties": {
+          "approval": {
+            "enum": [
+              "required",
+              "conditional"
+            ]
+          }
+        }
       }
     }
   ]

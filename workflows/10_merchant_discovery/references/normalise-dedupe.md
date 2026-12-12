@@ -1,8 +1,8 @@
 # Normalisation and deduplication
 
 Status: reviewed  
-Last reviewed: 2026-12-06  
-Applies to: stages `03_normalise` and contact linking
+Last reviewed: 2026-12-12  
+Applies to: stage `02_find` and contact linking
 
 ## Purpose
 
@@ -48,3 +48,11 @@ Keep both and flag the ambiguity for review.
 - Do not use fuzzy string distance in the first implementation; exact keys are
   testable and conservative.
 - Do not treat a missing field as a match.
+
+## Listings in bulk
+
+Overture, OpenStreetMap and Google listings are saved in one batch per call
+with the same rules: a listing matching a saved contact (or an earlier listing
+in the batch) is a duplicate and fills that contact's empty phone and website;
+two same-named listings that are not provably one place are both kept and
+counted as ambiguous.

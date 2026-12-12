@@ -2,15 +2,15 @@
   "$schema": "../../_schemas/context-manifest.schema.json",
   "id": "10_merchant_discovery",
   "name": "Merchant discovery",
-  "version": 1,
-  "status": "contract",
+  "version": 2,
+  "status": "implemented",
   "priority": 10,
   "owner": "Growth",
-  "objective": "Find real private health businesses in a named Lagos area, persist candidates with provenance, deduplicate conservatively, verify what can be verified, and produce a ranked, reviewed list without sending outreach.",
+  "objective": "Find the private clinics, hospitals, pharmacies and laboratories in the Lagos areas a person names, save each once with its source, fill in missing phones and emails, and report what was found and what is missing, without sending outreach.",
   "task_types": [
     "find private clinics, hospitals, pharmacies, dentists and laboratories in an area",
     "build a prospect list for a district",
-    "cover a district neighbourhood by neighbourhood",
+    "fill in missing phones and emails for saved businesses",
     "resume an interrupted discovery job"
   ],
   "agents": [
@@ -21,7 +21,7 @@
       "path": "workflows/10_merchant_discovery/CONTEXT.md",
       "role": "contract",
       "mandatory": true,
-      "inject": "summary"
+      "inject": "full"
     },
     {
       "path": "_shared/governance.md",
@@ -36,76 +36,70 @@
       "inject": "summary"
     },
     {
+      "path": "workflows/10_merchant_discovery/stages/01_scope/CONTEXT.md",
+      "role": "stage",
+      "mandatory": false,
+      "inject": "full"
+    },
+    {
+      "path": "workflows/10_merchant_discovery/stages/02_find/CONTEXT.md",
+      "role": "stage",
+      "mandatory": false,
+      "inject": "full"
+    },
+    {
+      "path": "workflows/10_merchant_discovery/stages/03_finish/CONTEXT.md",
+      "role": "stage",
+      "mandatory": false,
+      "inject": "full"
+    },
+    {
+      "path": "workflows/10_merchant_discovery/stages/04_fill/CONTEXT.md",
+      "role": "stage",
+      "mandatory": false,
+      "inject": "full"
+    },
+    {
+      "path": "workflows/10_merchant_discovery/stages/05_report/CONTEXT.md",
+      "role": "stage",
+      "mandatory": false,
+      "inject": "full"
+    },
+    {
       "path": "_shared/voice.md",
       "role": "reference",
       "mandatory": false,
       "inject": "summary"
     },
     {
-      "path": "workflows/10_merchant_discovery/stages/01_scope/CONTEXT.md",
-      "role": "stage",
+      "path": "workflows/10_merchant_discovery/references/overture.md",
+      "role": "reference",
       "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/02_discover/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/03_normalise/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/04_enrich/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/05_verify/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/06_rank/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
-    },
-    {
-      "path": "workflows/10_merchant_discovery/stages/07_review/CONTEXT.md",
-      "role": "stage",
-      "mandatory": false,
-      "inject": "on_demand"
+      "inject": "full"
     },
     {
       "path": "workflows/10_merchant_discovery/references/query-matrix.md",
       "role": "reference",
       "mandatory": false,
-      "inject": "summary"
+      "inject": "on_demand"
     },
     {
       "path": "workflows/10_merchant_discovery/references/normalise-dedupe.md",
       "role": "reference",
       "mandatory": false,
-      "inject": "summary"
+      "inject": "on_demand"
     },
     {
       "path": "workflows/10_merchant_discovery/references/verification.md",
       "role": "reference",
       "mandatory": false,
-      "inject": "summary"
+      "inject": "on_demand"
     },
     {
       "path": "workflows/10_merchant_discovery/references/ranking.md",
       "role": "reference",
       "mandatory": false,
-      "inject": "summary"
+      "inject": "on_demand"
     }
   ],
   "optional_references": [
@@ -135,7 +129,7 @@
     }
   ],
   "agent_instructions": {
-    "dome": "Work in this order, each step one call where possible: start_discovery once for all the areas asked about; check_discovery until it says every job is finished; fill_missing_details for contacts still missing a phone or email (call again while it says more are left); list_contacts with missing=any to report what is still missing. Never search the web for businesses one by one, and never start a second job for an area already being searched. Do not draft or send outreach from discovery; report the ranked list and stop. Save a business only from a source you actually read in this run."
+    "dome": "Follow the stages in order: 01_scope (read the areas and kinds), 02_find (start_discovery once with every area), 03_finish (check_discovery only if a job is still running), 04_fill (fill_missing_details), 05_report (the numbers from the tools). Never search the web for businesses one by one and never start a second job for an area. Do not draft or send outreach."
   },
   "required_schemas": [
     "discovery_jobs",
@@ -158,12 +152,9 @@
     "tools": [
       "start_discovery",
       "check_discovery",
-      "search_places",
-      "read_website",
-      "find_email",
-      "verify_contact",
-      "list_contacts",
       "fill_missing_details",
+      "list_contacts",
+      "search_places",
       "save_contact",
       "note"
     ]
@@ -188,287 +179,197 @@
   "stages": [
     {
       "id": "01_scope",
-      "name": "Scope the area and build the query matrix",
-      "execution": "DETERMINISTIC",
+      "name": "Read the ask: areas, kinds, limit",
+      "execution": "LLM",
       "input": [
-        "discovery_jobs.objective",
-        "discovery_jobs.area",
-        "discovery_jobs.categories",
-        "discovery_jobs.max_total",
-        "discovery_jobs.grid"
+        "the person's message"
       ],
       "output": [
-        "discovery_jobs.query_matrix",
-        "discovery_jobs.cursor.box",
-        "discovery_jobs.status"
+        "start_discovery arguments"
       ],
       "validation": [
-        "area resolves to a bounding box or the job fails with a plain reason",
-        "query matrix is non-empty and within the query cap",
-        "categories are supported health categories"
+        "every area is a Lagos district or neighbourhood",
+        "kinds are supported"
       ],
       "failure": {
-        "persist": "job status failed with the provider reason",
-        "retry": "one retry on a transient area lookup failure, then fail",
-        "report": "say the area could not be resolved and suggest a district and city"
+        "persist": "nothing",
+        "retry": "ask the person for an area",
+        "report": "say which area could not be read"
       },
       "retry": 1,
-      "side_effect": "database_write",
-      "approval": "none",
-      "budget": {
-        "tool_calls": 2,
-        "wall_clock_seconds": 45,
-        "tokens": 0
-      },
-      "observability": {
-        "events": [
-          "discovery_started",
-          "discovery_scope_failed"
-        ],
-        "tool_calls": true
-      }
-    },
-    {
-      "id": "02_discover",
-      "name": "Run queries and persist raw candidates",
-      "execution": "DETERMINISTIC",
-      "input": [
-        "discovery_jobs.query_matrix",
-        "discovery_jobs.cursor",
-        "discovery_jobs.max_total"
-      ],
-      "output": [
-        "discovery_candidates rows",
-        "discovery_jobs.cursor",
-        "discovery_jobs.stats"
-      ],
-      "validation": [
-        "every returned element has a candidate row or a recorded duplicate",
-        "cursor advances after each query",
-        "max_total is respected"
-      ],
-      "failure": {
-        "persist": "failed query and reason in job stats; prior candidates kept",
-        "retry": "bounded retry with backoff, then pause the job",
-        "report": "say which queries failed and that the job can resume"
-      },
-      "retry": 2,
-      "side_effect": "external_read",
-      "approval": "none",
-      "budget": {
-        "tool_calls": 4,
-        "wall_clock_seconds": 120,
-        "tokens": 0
-      },
-      "observability": {
-        "events": [
-          "discovery_query",
-          "candidate_found",
-          "candidate_deduplicated",
-          "discovery_done",
-          "discovery_failed"
-        ],
-        "tool_calls": true
-      }
-    },
-    {
-      "id": "03_normalise",
-      "name": "Normalise keys and keep raw values",
-      "execution": "DETERMINISTIC",
-      "input": [
-        "discovery_candidates.name",
-        "discovery_candidates.email",
-        "discovery_candidates.phone",
-        "discovery_candidates.website",
-        "discovery_candidates.area"
-      ],
-      "output": [
-        "discovery_candidates.normalised_name",
-        "discovery_candidates.normalised_domain",
-        "discovery_candidates.normalised_phone",
-        "discovery_candidates.dedupe_key"
-      ],
-      "validation": [
-        "keys are reproducible from the raw value",
-        "an invalid email is not promoted to a contact",
-        "a missing value stays null"
-      ],
-      "failure": {
-        "persist": "raw value kept; normalised field null",
-        "retry": "0",
-        "report": "field reported as unknown"
-      },
-      "retry": 0,
-      "side_effect": "database_write",
+      "side_effect": "none",
       "approval": "none",
       "budget": {
         "tool_calls": 0,
         "wall_clock_seconds": 10,
-        "tokens": 0
+        "tokens": 800
       },
       "observability": {
-        "events": [
-          "candidate_normalised"
-        ],
-        "tool_calls": false
+        "events": [],
+        "tool_calls": true
+      },
+      "runtime": {
+        "tools": [],
+        "step": "Read the areas and kinds of business"
       }
     },
     {
-      "id": "04_enrich",
-      "name": "Enrich from the candidate's own website",
-      "execution": "HYBRID",
+      "id": "02_find",
+      "name": "Search the listings and save every business once",
+      "execution": "DETERMINISTIC",
       "input": [
-        "discovery_candidates.website",
-        "discovery_candidates.raw"
+        "areas",
+        "categories",
+        "max_total"
       ],
       "output": [
-        "contact_evidence rows",
-        "discovery_candidates.email",
-        "discovery_candidates.phone"
+        "discovery_jobs",
+        "discovery_candidates",
+        "contacts",
+        "contact_evidence"
       ],
       "validation": [
-        "every new field has source, method, confidence and date",
-        "no field is invented",
-        "reads are bounded per candidate"
+        "every business is saved at most once",
+        "every saved value has evidence"
       ],
       "failure": {
-        "persist": "keep what the listing had; record the page failure",
-        "retry": "one page retry at most",
-        "report": "say the site did not load"
+        "persist": "candidates before contacts",
+        "retry": "a failed source is retried by the next call",
+        "report": "the job's state and what failed"
       },
       "retry": 1,
-      "side_effect": "external_read",
+      "side_effect": "database_write",
       "approval": "none",
       "budget": {
-        "tool_calls": 2,
+        "tool_calls": 1,
         "wall_clock_seconds": 60,
         "tokens": 0
       },
       "observability": {
         "events": [
-          "candidate_enriched",
-          "candidate_enrich_failed"
+          "discovery"
         ],
         "tool_calls": true
+      },
+      "runtime": {
+        "tools": [
+          "start_discovery"
+        ],
+        "step": "Search Overture listings and save each business once"
       }
     },
     {
-      "id": "05_verify",
-      "name": "Verify deterministically",
+      "id": "03_finish",
+      "name": "Finish any job still running",
       "execution": "DETERMINISTIC",
       "input": [
-        "contacts.email",
-        "contacts.phone",
-        "contacts.website"
+        "discovery_jobs of this run"
       ],
       "output": [
-        "contacts.email_status",
-        "contacts.phone_status",
-        "contacts.website_status",
-        "contact_evidence rows"
+        "discovery_jobs.status"
       ],
       "validation": [
-        "status is in the declared vocabulary",
-        "verified requires a deterministic mailbox or endpoint check",
-        "syntax_valid and domain_verified are not verified"
+        "each job is done, or still running and reported"
       ],
       "failure": {
-        "persist": "keep the prior status; record that the check could not run",
-        "retry": "0",
-        "report": "say which field could not be checked"
+        "persist": "the job as it stands",
+        "retry": "the cron advances idle jobs",
+        "report": "which jobs are still running"
       },
-      "retry": 0,
-      "side_effect": "external_read",
+      "retry": 1,
+      "side_effect": "database_write",
       "approval": "none",
       "budget": {
-        "tool_calls": 2,
-        "wall_clock_seconds": 30,
+        "tool_calls": 5,
+        "wall_clock_seconds": 180,
         "tokens": 0
       },
       "observability": {
         "events": [
-          "candidate_verified",
-          "candidate_verify_unknown"
+          "discovery"
         ],
         "tool_calls": true
+      },
+      "runtime": {
+        "tools": [
+          "start_discovery",
+          "check_discovery"
+        ],
+        "step": "Finish the searches",
+        "done_when_output": "Every job is finished"
       }
     },
     {
-      "id": "06_rank",
-      "name": "Rank candidates with reasons",
+      "id": "04_fill",
+      "name": "Fill missing phones, emails and websites",
       "execution": "DETERMINISTIC",
       "input": [
-        "contacts.email_status",
-        "contacts.phone_status",
-        "contacts.website_status",
-        "contacts.area",
+        "contacts missing a phone or email"
+      ],
+      "output": [
+        "contacts",
         "contact_evidence"
       ],
-      "output": [
-        "ranked candidate list",
-        "rank reasons"
-      ],
       "validation": [
-        "score is reproducible from the same inputs",
-        "every rank has a reason",
-        "no rank implies verification"
+        "values only from a matching listing, the business's own page, or a result naming it"
       ],
       "failure": {
-        "persist": "unranked list with the reason",
-        "retry": "0",
-        "report": "say ranking could not be completed"
+        "persist": "each value with its source",
+        "retry": "call again for the rest",
+        "report": "what is still missing"
       },
-      "retry": 0,
-      "side_effect": "none",
+      "retry": 1,
+      "side_effect": "database_write",
       "approval": "none",
       "budget": {
-        "tool_calls": 0,
-        "wall_clock_seconds": 5,
+        "tool_calls": 3,
+        "wall_clock_seconds": 120,
         "tokens": 0
       },
       "observability": {
-        "events": [
-          "discovery_ranked"
+        "events": [],
+        "tool_calls": true
+      },
+      "runtime": {
+        "tools": [
+          "fill_missing_details"
         ],
-        "tool_calls": false
+        "step": "Fill in missing phones and emails"
       }
     },
     {
-      "id": "07_review",
-      "name": "Write the plain report and stop",
+      "id": "05_report",
+      "name": "Report what was found",
       "execution": "LLM",
       "input": [
-        "discovery_jobs.stats",
-        "ranked candidate list",
-        "unknown fields"
+        "tool results of this run"
       ],
       "output": [
-        "runs.answer",
-        "run_events"
+        "the answer"
       ],
       "validation": [
-        "counts and unknowns are stated",
-        "no outreach draft or approval row is created",
-        "no tool names or error codes appear"
+        "every number comes from a tool result"
       ],
       "failure": {
-        "persist": "deterministic summary from stats",
-        "retry": "0",
-        "report": "say what was found and what is left"
+        "persist": "the answer on the run",
+        "retry": "none",
+        "report": "say what is unknown"
       },
-      "retry": 0,
+      "retry": 1,
       "side_effect": "none",
       "approval": "none",
       "budget": {
-        "tool_calls": 0,
-        "wall_clock_seconds": 20,
+        "tool_calls": 1,
+        "wall_clock_seconds": 30,
         "tokens": 1500
       },
       "observability": {
-        "events": [
-          "discovery_reported"
-        ],
-        "tool_calls": false
+        "events": [],
+        "tool_calls": true
+      },
+      "runtime": {
+        "tools": [],
+        "step": "Report the counts and what is missing"
       }
     }
   ],
@@ -497,5 +398,12 @@
     "candidates_days": 30,
     "evidence_days": 730
   },
-  "notes": "Contract status. Runtime implementation and end-to-end evaluation are tracked in docs/IMPLEMENTATION_LOG.md."
+  "notes": "Implemented: the runtime builds the run's steps from these stages and ticks each off when its runtime tools succeed (runtime.done_when_output, when set, must appear in the result).",
+  "runtime_evidence": [
+    "api/src/discovery.ts: Overture-first plans, bulk saving, per-call subrequest budget",
+    "api/src/tools.ts: start_discovery, check_discovery, fill_missing_details",
+    "api/src/runner.ts + api/src/icm.ts: stages as run steps, ticked off by tool results",
+    "api/test/icm-stages.test.ts",
+    "api/test/overture.test.ts"
+  ]
 }

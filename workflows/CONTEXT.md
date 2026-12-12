@@ -18,7 +18,7 @@ does not change application behaviour.
 
 | ID | Status | Purpose | Next step |
 |---|---|---|---|
-| `10_merchant_discovery` | `implemented` | Find real private health businesses in a named area, persist candidates with provenance, verify what can be verified, and produce a ranked list. | Runtime exists (`api/src/discovery.ts`, `start_discovery`/`check_discovery`, `/api/discovery`); end-to-end evaluation still to be recorded. |
+| `10_merchant_discovery` | `implemented` (v2) | Find the private health businesses in named Lagos areas, save each once with its source, fill missing phones and emails, and report. Stages: 01_scope, 02_find, 03_finish, 04_fill, 05_report. | Runs under ICM: chosen by itself for a find-health-businesses ask, contract in the prompt, stages as the run's steps (`api/test/icm-stages.test.ts`). Live evaluation still to be recorded. |
 | `20_merchant_research` | `contract` | Understand a saved merchant before outreach. | Runtime stages not yet wired. |
 | `30_merchant_outreach` | `contract` | Draft a personalised first email for approval. Never send from discovery. | Existing draft/approval runtime covers most of it; contract stages not yet enforced as a workflow. |
 | `40_follow_up` | `contract` | Follow up on threads that have not replied, and stop on reply or do-not-contact. | Runtime stages not yet wired. |

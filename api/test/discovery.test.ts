@@ -205,10 +205,10 @@ describe('ICM context', () => {
 describe('workflow selection', () => {
   it('maps an obvious ask to one workflow and leaves the rest alone', () => {
     expect(selectWorkflow('dome', 'Find dental clinics in Lekki and save the ones with an email')).toBe('10_merchant_discovery')
-    expect(selectWorkflow('dome', 'Research Admiralty Clinic before I email them')).toBe('20_merchant_research')
-    expect(selectWorkflow('dome', 'Draft a first email to Admiralty Clinic')).toBe('30_merchant_outreach')
-    expect(selectWorkflow('dome', 'Follow up with the clinics that have not replied')).toBe('40_follow_up')
-    expect(selectWorkflow('capsule', 'Write a LinkedIn post about our week')).toBe('50_social_intelligence')
+    expect(selectWorkflow('dome', 'Research Admiralty Clinic before I email them')).toBeNull() // still a contract, not implemented: not chosen by itself ('20_merchant_research')
+    expect(selectWorkflow('dome', 'Draft a first email to Admiralty Clinic')).toBeNull() // still a contract, not implemented: not chosen by itself ('30_merchant_outreach')
+    expect(selectWorkflow('dome', 'Follow up with the clinics that have not replied')).toBeNull() // still a contract, not implemented: not chosen by itself ('40_follow_up')
+    expect(selectWorkflow('capsule', 'Write a LinkedIn post about our week')).toBeNull() // still a contract, not implemented: not chosen by itself ('50_social_intelligence')
     // no health-and-find match: no workflow, not a guess
     expect(selectWorkflow('dome', 'Summarise this document')).toBeNull()
     expect(selectWorkflow('bean', 'Find clinics in Lekki')).toBeNull()

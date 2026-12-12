@@ -24,7 +24,9 @@ import { safeFetch, checkUrl } from './safe-fetch'
 
 // `seen` is every tool result so far in this run: an email address may only be
 // saved if it appeared there, so the model cannot make one up.
-export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string }
+// A step built from a workflow stage carries the tools that complete it, and
+// text a result must contain to count as done; the runner ticks it off.
+export type PlanStep = { text: string; status: 'todo' | 'doing' | 'done' | 'skipped'; note?: string; stage?: string; tools?: string[]; done_when?: string }
 export type Plan = { goal: string; done_when: string; steps: PlanStep[] }
 export type Ctx = {
   d: Deps; ws: string; kind: string; runId: number; dailyLimit: number; approvalsMade: number; seen: string; ask?: string; plan?: Plan | null

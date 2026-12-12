@@ -76,8 +76,10 @@ Workflow status is `draft`, `contract`, `implemented`, `verified`, or `deprecate
 ## Current implementation status
 
 The ICM layer is present as documentation, schemas, templates, validation, and
-a flagged runtime loader. `api/src/icm.ts` loads only a workflow's declared
-files and never truncates governance; `ICM_ENABLED` is off by default. The
+a runtime loader. `api/src/icm.ts` loads only a workflow's declared files and
+never truncates governance. `ICM_ENABLED` is on in production
+(`api/wrangler.toml`); only workflows with status `implemented` or `verified`
+are chosen by themselves, and their stages become the run's steps. The
 generated registry lives in `api/src/icm-registry.ts`.
 
 `10_merchant_discovery` is `implemented`: `api/src/discovery.ts`, the

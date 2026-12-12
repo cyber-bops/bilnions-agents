@@ -2,7 +2,7 @@
 
 Status: reviewed  
 Last reviewed: 2026-12-06  
-Applies to: stage `05_verify`
+Applies to: stages `04_fill` and `05_report` (checks run inside the engine)
 
 ## Purpose
 

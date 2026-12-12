@@ -1,147 +1,89 @@
 # 10_merchant_discovery — find real health businesses in an area
 
-Status: contract  
+Status: implemented  
 Owner: Growth  
-Last reviewed: 2026-12-06  
-Version: 1
+Last reviewed: 2026-12-12  
+Version: 2
 
 ## Purpose
 
-Find real private health businesses in a named Lagos area, persist every
-candidate with provenance as it is found, normalise and deduplicate
-conservatively, verify what can be verified deterministically, and produce a
-ranked, reviewed list. Discovery never sends outreach.
+Find the private clinics, hospitals, pharmacies and laboratories in the Lagos
+areas a person names, save each one once with where it came from, fill in
+missing phones and emails, and report what was found and what is still
+missing. Discovery never sends outreach.
 
-Supported task types: find clinics/hospitals/pharmacies/dentists/labs in an
-area; build a prospect list; cover a district neighbourhood by neighbourhood;
-resume an interrupted search.
+## How it runs
+
+The search is deterministic: the engine (`api/src/discovery.ts`) decides what
+was found and saves it. The agent picks the stage's tool, passes the person's
+areas and categories, and writes the report from the numbers the tools return.
+
+| Stage | One job | Tool | Done when |
+|---|---|---|---|
+| `01_scope` | Read the ask: areas, kinds of business, limits | none | the areas and kinds are clear |
+| `02_find` | Search the listings and save every business once | `start_discovery` | it returns |
+| `03_finish` | Finish any job still running | `check_discovery` | a result says "Every job is finished" |
+| `04_fill` | Fill missing phones, emails and websites | `fill_missing_details` | it returns (call again only if it says more are left, at most three times) |
+| `05_report` | Report counts per area and what is missing | none | the answer is written |
+
+The runtime shows these stages as the run's steps and ticks each off when its
+tool succeeds (`runtime` in `manifest.json`). A normal request takes two or
+three tool calls.
+
+## Sources, in order
+
+1. **Overture Maps listings** in the `places` table, loaded monthly
+   (`references/overture.md`). Most listings have a phone. Where an area has
+   20 or more listings, nothing else is searched.
+2. **OpenStreetMap**, only where Overture lists nothing.
+3. **Web and social search** (Tavily), only where Overture lists few.
+
+Emails come afterwards, in `04_fill`, from each business's own website.
+
+## Rules
+
+- One job per area. Calling `start_discovery` again for an area continues its
+  job; never start a second.
+- Never search the web for businesses one by one, and never save a page title,
+  a list, a regulator or generic words as a business (the runtime refuses).
+- Private businesses only: public and teaching hospitals are ranked out.
+- Every number in the report comes from a tool result. Unknown stays unknown.
+- Nothing is drafted or sent.
 
 ## Authority
 
-Code-enforced constraints and governance cannot be overridden. User
-instructions define the area, categories, and objective; this contract governs
-how the search is executed safely. If this contract conflicts with code or
-governance, code and governance win.
+Code-enforced constraints and governance cannot be overridden. The person's
+words set the areas, kinds and limit; this contract sets how the search runs.
 
-## Required inputs
+## Reference material
 
-- Working (this run): a `discovery_jobs` row with `objective`, `area`,
-  `categories`, `max_total`, and `grid`; the current `run_id` and `agent_kind`.
-- Reference (every run): `_shared/governance.md`, `_shared/company.md`,
-  `workflows/10_merchant_discovery/references/*`.
-- Constraints: workspace scope, agent allowlist, per-run budget, retention.
-- Do not load: other workflows, prior full transcripts, the whole `_shared/`
-  tree, raw provider payloads beyond the current batch.
-
-## Reference material to load
-
-| Reference | Why it is needed | When |
+| Reference | Why | When |
 |---|---|---|
-| `references/query-matrix.md` | How to split categories and areas into queries | Stage 01 |
-| `references/normalise-dedupe.md` | Exact-match keys and conservative merge rules | Stages 03–04 |
-| `references/verification.md` | Status vocabulary and what a check proves | Stage 05 |
-| `references/ranking.md` | Deterministic ranking signals and reasons | Stage 06 |
-| `_shared/company.md` | Who Zome serves and what not to claim | Stage 07 |
-| `_shared/voice.md` | Plain-language report rules | Stage 07 |
+| `references/overture.md` | What the listings are and how far to trust them | `02_find`, `04_fill` |
+| `references/query-matrix.md` | How an area becomes questions to the sources | `02_find` |
+| `references/normalise-dedupe.md` | When two records are the same business | `02_find` |
+| `references/verification.md` | What a status proves and does not | `04_fill`, `05_report` |
+| `references/ranking.md` | How the shortlist is ordered | `05_report` |
 
-## Permitted tools and permissions
+## Permitted tools
 
-| Tool | Purpose | Risk | Side effects | Approval |
+| Tool | Stage | Risk | Side effects | Approval |
 |---|---|---|---|---|
-| `start_discovery` | Create and advance a deterministic job | medium | database | none |
-| `check_discovery` | Resume and report a job | medium | database | none |
-| `search_places` | Quick look: Overture listings first, then the map; saves nothing | low | read | none |
-| `read_website` | Read a candidate's own site | low | read | none |
-| `find_email` | Find a public email on the site | low | read | none |
-| `verify_contact` | Deterministic checks | low | database + external read | none |
-| `list_contacts` | Read saved contacts, filtered by stage, area or what is missing | low | read | none |
-| `fill_missing_details` | Fill missing phones, emails and websites for many contacts in one call (Overture, their pages, a few searches) | medium | database + external read | none |
-| `save_contact` | Save a manually found business | medium | database | none |
-| `note` | Activity line | low | database | none |
+| `start_discovery` | 02 | medium | database | none |
+| `check_discovery` | 03 | medium | database | none |
+| `fill_missing_details` | 04 | medium | database + external read | none |
+| `list_contacts` | 05 | low | read | none |
+| `search_places` | any, a quick look that saves nothing | low | read | none |
+| `save_contact` | only for a business the person names | medium | database | none |
+| `note` | any | low | database | none |
 
-`api/src/tools.ts` is authoritative. Discovery has no draft or send tool.
+## Budget
 
-## Execution stages
-
-| Stage | Job | Output | Check |
-|---|---|---|---|
-| `01_scope` | Validate inputs, resolve the area once, build the query matrix | `discovery_jobs.query_matrix`, `cursor.box` | Matrix non-empty; area resolved or explicit failure; limits valid |
-| `02_discover` | Run queries, persist every raw candidate before the next query | `discovery_candidates`, `cursor`, `stats` | Every returned element has a row or a recorded duplicate; cursor advanced |
-| `03_normalise` | Compute exact-match keys; keep raw values | `normalised_name/domain/phone`, `dedupe_key` | Keys are reproducible; invalid email is not promoted to a contact |
-| `04_enrich` | Optional deterministic website/email read for candidates with a site | `contact_evidence` | Every new field has source, method, confidence, date |
-| `05_verify` | Syntax, MX, phone, reachability | `contacts.*_status`, evidence | Status in vocabulary; `verified` only with a provider |
-| `06_rank` | Score and order candidates with reasons | ranked report data | Score reproducible; every rank has a reason |
-| `07_review` | Plain report and top list; no outreach | `runs.answer`, `run_events` | Counts and unknowns stated; no approval row created |
-
-Nothing moves to the next stage until the previous stage's check passes.
-
-## Expected outputs
-
-- `discovery_jobs` — one row per job with status, query matrix, cursor, stats.
-- `discovery_candidates` — every raw result, with source, source ref, raw
-  payload, normalised keys, duplicate status, and contact link.
-- `contacts` — one row per unique business, with normalised keys and statuses.
-- `contact_evidence` — one row per saved field, with source and date.
-- `run_events` — `discovery`, `candidate`, and status events.
-- A human-readable ranked report in `runs.answer`.
-- No output is stored only in a Markdown file.
-
-## Validation criteria
-
-- Every factual claim is a known fact, sourced finding, inference, or unknown.
-- Every material fact has a source and a date.
-- Verification uses the vocabulary in `_shared/governance.md`; `verified` is
-  never set from model confidence, online presence, syntax, or a domain check.
-- A duplicate is linked or marked, never silently deleted.
-- A name-only match in a different area is not merged automatically.
-- No outreach draft or approval row is created by discovery.
-- Every query is workspace-scoped and OSM attribution is preserved.
+About six tool calls and two minutes for two districts. Turns: 30 per run.
 
 ## Failure and recovery
 
-- **Provider failure:** record the failed query and reason against the job;
-  keep prior candidates; pause with a cursor; retry with bounded backoff.
-- **Partial batch:** persist each query's results before the next query, so a
-  crash loses at most the current query.
-- **Ambiguous field:** keep the raw value and mark the normalised field
-  `unknown`; do not guess.
-- **Stale execution:** the run attempt fence and job status prevent an old
-  Worker from finalising a newer attempt.
-- **Exhausted budget:** mark the job `paused` or `done` with the reason; the
-  work already saved stays.
-
-## Human approval
-
-- Discovery itself needs no approval: it reads public sources and writes
-  candidate/contact records.
-- Creating a contact is a database write with provenance; it is not outreach.
-- Any outreach is a separate workflow and requires approval by default.
-- A person may reject a candidate; it is marked `rejected`, not deleted.
-
-## Execution and cost budgets
-
-- Turns: 30 per run.
-- Tool calls: 60 per run; a discovery tool call may execute a bounded number of
-  external queries.
-- Wall clock: 30 minutes per run; each external call has its own timeout.
-- Tokens: the agent's monthly budget; discovery itself does not call a model.
-- Exceeding a budget produces an explicit status and plain reason.
-
-## Evaluation criteria and benchmark tasks
-
-- Fixed area and two categories: every unique business persisted once; repeats
-  marked duplicate; 100% of saved email/phone/website fields have evidence.
-- Interrupted job: resume from the cursor with no duplicate contact and no lost
-  candidate.
-- Dirty listing: invalid email left out; phone normalised; website kept.
-- Name collision in different areas: both kept, ambiguity flagged.
-- Overpass outage: prior candidates kept, outage reported, job resumable.
-- Yield: at least 3× the baseline unique candidates on the same fixed area and
-  category, with duplicate suppression reported.
-
-## Open questions
-
-- Whether Google Places results should be merged or kept as a separate source
-  view. Current contract: merge, never silently substitute.
-- Whether a persistent area cache is worth its storage and invalidation cost.
-- How many candidates a single job should cap at for the dashboard.
+- Overture not loaded: `02_find` falls back to OpenStreetMap and the web; say so.
+- A call stops at the Worker's request limit: the job is saved as it stands and
+  `check_discovery` continues it. The cron also advances idle jobs.
+- An area that cannot be found: say which, and ask for a district and city.

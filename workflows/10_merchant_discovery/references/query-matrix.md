@@ -1,14 +1,25 @@
 # Query matrix
 
 Status: reviewed  
-Last reviewed: 2026-12-06  
-Applies to: stage `01_scope` and `02_discover`
+Last reviewed: 2026-12-12  
+Applies to: stage `02_find`
 
 ## Purpose
 
 Turn an objective into a complete, reproducible list of queries. The plan is
 stored on the job with a status per entry, so a resumed job asks the same
 questions and a person can see exactly what was and was not asked.
+
+## Sources in the plan
+
+The plan names a source per entry: `overture`, `osm`, `web` or `social`.
+
+- Overture entries come first, one per kind of business, over the whole area.
+- With 20 or more Overture listings in the area, the plan is Overture only.
+- With fewer, the web and social entries follow, and OpenStreetMap entries
+  only where Overture lists nothing.
+- A job planned before the listings were loaded gets Overture entries at the
+  front when it is resumed, and its waiting map entries are closed.
 
 ## Shape
 

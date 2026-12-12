@@ -13,7 +13,7 @@ import { parseToolArgs } from './tool-args'
 import { metered } from './model-calls'
 import { gateTool, runPolicy, ToolTimeout, TOOL_POLICY } from './tool-registry'
 import { resolveBudget, type RunBudget } from './budget'
-import { assembleContext, icmEnabled, ContextBudgetExceeded } from './icm'
+import { assembleContext, icmEnabled, ContextBudgetExceeded, workflowPlan, advanceSteps, finishSteps } from './icm'
 import { selectModel } from './model-select'
 import { fixedDecision } from './model-registry'
 import { buildRunContext, fitMessages, inputBudget } from './run-context'
@@ -339,6 +339,15 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
         await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(plan), ws, run.attempt])
       }
     }
+    // a workflow with runtime stages gives the run its steps: no planning call
+    if (!run.messages && !plan && run.workflow && icmEnabled(d)) {
+      const wp = workflowPlan(run.workflow, askShort(run.ask))
+      if (wp) {
+        plan = wp as Plan
+        await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(plan), ws, run.attempt])
+        await recordEvent(d, ws, runId, 'plan', { goal: plan.goal, workflow: run.workflow, steps: plan.steps.map((x) => x.text) }, { turn: run.turns, attempt: run.attempt })
+      }
+    }
     if (!run.messages && !plan && !FOLLOW_ON.test(askShort(run.ask).trim())) {
       const [prev] = await d.sql<{ ask: string; answer: string | null }>(`select ask, answer from runs where thread_id = $1 and id < $2 order by id desc limit 1`, [run.thread_id, runId])
       const earlier = prev ? `\n\nEarlier in this conversation they asked: ${askShort(prev.ask).slice(0, 400)}\nAnd you answered: ${(prev.answer ?? '(no answer)').slice(0, 800)}` : ''
@@ -353,7 +362,9 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       }
     }
     if (!run.messages && plan) {
-      msgs.push({ role: 'assistant', content: `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
+      msgs.push({ role: 'assistant', content: plan.steps.some((x) => x.stage)
+        ? `The workflow's stages, in order (they are ticked off as their tools succeed):\n${plan.steps.map((x, i) => `${i + 1}. ${x.stage}: ${x.text}${x.tools?.length ? ` (${x.tools.join(' or ')})` : ''}`).join('\n')}`
+        : `My plan:\nGoal: ${plan.goal}\nDone when: ${plan.done_when}\n${plan.steps.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\nI will mark steps with update_plan as I go.` })
     }
     // What the person said while the agent worked is read now, before the next model call.
     const notes = await takeNotes(d, ws, runId)
@@ -430,6 +441,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
     })
     const gates = prepared.map((p) => (p.tool ? gateTool(p.call.function.name, tools.map((t) => t.spec.function.name)) : null))
     const outs: string[] = new Array(prepared.length)
+    const oks: boolean[] = new Array(prepared.length).fill(false)
     let cancelledNow = false
     const runOne = async (i: number) => {
       const { call, args, tool, invalid } = prepared[i]
@@ -495,6 +507,7 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       out = out.slice(0, 8000)
       if (/^The tool failed|refused|did not load|No places found|Nothing found/i.test(out)) out += '\n(Try another way before giving up: a different area, page or source.)'
       outs[i] = out
+      oks[i] = ok
       // what a lookup found can be used by the saves after it
       ctx.seen += '\n' + out
     }
@@ -513,6 +526,10 @@ async function advanceTurn(d: Deps, ws: string, runId: number, onText: ((t: stri
       }
     }
     prepared.forEach((p, i) => msgs.push({ role: 'tool', tool_call_id: p.call.id, content: outs[i] }))
+    // workflow stages are ticked off by the tools that complete them
+    if (ctx.plan?.steps.some((x) => x.stage) && advanceSteps(ctx.plan.steps, prepared.map((p, i) => ({ tool: p.call.function.name, ok: oks[i], out: outs[i] ?? '' })))) {
+      await recordEvent(d, ws, runId, 'plan', { stages: ctx.plan.steps.map((x) => `${x.stage}:${x.status}`) }, { turn: run.turns, attempt: run.attempt })
+    }
     const saved = await d.sql(
       `update runs set plan = coalesce($7, plan), messages = $2, turns = turns + 1, approvals_made = $3,
               tokens_in = $4, tokens_out = $5, lock_until = null, heartbeat_at = $6, touched_at = $6
@@ -570,6 +587,10 @@ async function wrapUp(d: Deps, ws: string, runId: number, attempt: number, a: Ag
   // call that can be slow, rate-limited or fail; if the person stops the run, or the
   // connection drops, while it works, the answer is already on the run and shows up.
   await d.sql(`update runs set answer = $2 where workspace_id = $3 and id = $1 and attempt = $4 and status = 'running'`, [runId, answer, ws, attempt]).catch((e) => console.error('answer not saved early', (e as Error).message))
+  // the answer is written: the workflow's reading and reporting stages are done
+  if (ctx.plan?.steps.some((x) => x.stage) && finishSteps(ctx.plan.steps)) {
+    await d.sql(`update runs set plan = $2 where workspace_id = $3 and id = $1 and attempt = $4`, [runId, JSON.stringify(ctx.plan), ws, attempt]).catch(() => {})
+  }
   const drafts = await d.sql<{ id: number; type: string; payload: any }>(`select id, type, payload from approvals where workspace_id = $1 and run_id = $2 and status = 'pending' order by id`, [ws, runId])
   // The check is a whole extra model call (several thousand tokens). It is for work that
   // leaves the building: drafts a person will send. A plain answer is not re-read by a

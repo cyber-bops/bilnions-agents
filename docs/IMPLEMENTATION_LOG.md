@@ -493,3 +493,21 @@ contacts but reported 0, then stalled. Causes and fixes:
 - The default limit per area is 300 (it was 60, sized for OpenStreetMap); a
   job continued under the old limit gets the new one.
 
+## Discovery as an ICM workflow (2026-12-12)
+
+- `workflows/10_merchant_discovery` v2, status `implemented`: five stages that
+  match the runtime (`01_scope`, `02_find`, `03_finish`, `04_fill`,
+  `05_report`), each with its own contract; the engine's internals
+  (deduplication, verification, ranking) are references. New
+  `references/overture.md`.
+- Stages declare `runtime` (tools, the step shown, and text a result must
+  contain); `_schemas/execution-step.schema.json` allows it.
+- `ICM_ENABLED` is on in production. Only `implemented`/`verified` workflows
+  are chosen by themselves; the others stay documentation.
+- With a workflow chosen, the run's steps are the stages (no planning model
+  call), the contract and stage files are in the prompt, and each step is
+  ticked off when its tool succeeds.
+
+**Verified:** `api/test/icm-stages.test.ts` (a Scout run end to end), the full
+suite, and `node _tools/validate_icm.mjs`.
+

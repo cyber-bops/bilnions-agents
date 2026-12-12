@@ -18,6 +18,10 @@ REPLY_DOMAIN = "reply.usezome.com"
 FORWARD_TO = "bops@usezome.com"
 LOGIN_FROM = "Bilnions <agents@usezome.com>"
 WORKSPACE = "zome"
+# ICM: an implemented workflow (workflows/*/manifest.json, status "implemented")
+# is chosen by itself for an obvious ask; its contract goes into the prompt and
+# its stages become the run's steps. Draft and contract workflows stay off.
+ICM_ENABLED = "1"
 # the footer of every email: the website, then any social page set here (full https:// links);
 # taken from the website's own list (zome-site lib/links.ts)
 WEBSITE_URL = "https://myzome.app"

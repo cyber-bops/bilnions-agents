@@ -2,7 +2,7 @@
 
 Status: reviewed  
 Last reviewed: 2026-12-06  
-Applies to: stage `06_rank`
+Applies to: stage `05_report` (ranking runs inside the engine)
 
 ## Purpose
 
