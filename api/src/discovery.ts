@@ -165,14 +165,42 @@ export function clampQueryBudget(raw: unknown): number {
   return Math.min(Math.floor(n), MAX_QUERY_BUDGET)
 }
 
+// Lagos districts Scout is asked about, as [south, north, west, east]. Looking
+// an area up on OpenStreetMap could take 30 seconds (Nominatim, then Photon),
+// two areas a minute: the whole start_discovery time limit, before a single
+// listing was read. These answer at once; anything else is still looked up.
+// Approximate boxes, generous at the edges: the listings inside decide.
+const LAGOS_AREAS: Record<string, [number, number, number, number]> = {
+  surulere: [6.475, 6.52, 3.325, 3.375], yaba: [6.49, 6.53, 3.365, 3.4], ojuelegba: [6.498, 6.512, 3.358, 3.372],
+  ebutemetta: [6.475, 6.5, 3.375, 3.395], mushin: [6.515, 6.545, 3.335, 3.365], lagosisland: [6.445, 6.465, 3.38, 3.41],
+  ikoyi: [6.44, 6.47, 3.42, 3.46], victoriaisland: [6.42, 6.44, 3.4, 3.45], lekki: [6.42, 6.47, 3.43, 3.6], ajah: [6.45, 6.49, 3.55, 3.62],
+  ikeja: [6.57, 6.63, 3.32, 3.38], maryland: [6.565, 6.585, 3.36, 3.375], gbagada: [6.545, 6.565, 3.375, 3.4], ilupeju: [6.545, 6.565, 3.35, 3.37],
+  magodo: [6.6, 6.63, 3.37, 3.4], ogba: [6.62, 6.64, 3.33, 3.35], ojota: [6.58, 6.595, 3.37, 3.385], oshodi: [6.54, 6.565, 3.32, 3.35],
+  isolo: [6.52, 6.545, 3.3, 3.335], festac: [6.455, 6.48, 3.27, 3.3], apapa: [6.43, 6.46, 3.35, 3.38], ikorodu: [6.6, 6.65, 3.48, 3.53],
+  egbeda: [6.58, 6.605, 3.28, 3.31], agege: [6.61, 6.64, 3.31, 3.34], ikotun: [6.54, 6.565, 3.255, 3.28],
+}
+// Neighbourhoods searched as their district
+const LAGOS_PARTS: Record<string, string> = {
+  akoka: 'yaba', sabo: 'yaba', saboyaba: 'yaba', onike: 'yaba', alagomeji: 'yaba', iwaya: 'yaba', jibowu: 'yaba', unilag: 'yaba',
+  aguda: 'surulere', itire: 'surulere', lawanson: 'surulere', bodethomas: 'surulere', adeniranogunsanya: 'surulere', ijesha: 'surulere', masha: 'surulere',
+  vi: 'victoriaisland', oniru: 'victoriaisland', lekkiphase1: 'lekki', chevron: 'lekki', allenavenue: 'ikeja', opebi: 'ikeja', ikejagra: 'ikeja', alausa: 'ikeja',
+  idiaraba: 'mushin', oyingbo: 'ebutemetta',
+}
+export function knownLagosArea(area: string): [number, number, number, number] | null {
+  const k = String(area ?? '').toLowerCase().replace(/\b(lagos|state|nigeria)\b/g, '').replace(/[^a-z0-9]+/g, '')
+  return LAGOS_AREAS[k] ?? (LAGOS_PARTS[k] ? LAGOS_AREAS[LAGOS_PARTS[k]] : null)
+}
+
 export async function resolveAreaBox(d: Deps, area: string, opts: { fallbackOnUnknown?: boolean } = {}): Promise<{ box: [number, number, number, number]; provider: string; label?: string } | { error: string; unknown?: boolean }> {
   const fallbackOnUnknown = opts.fallbackOnUnknown !== false
   const q = String(area ?? '').trim()
   if (!q) return { error: 'Say which area to search, like "Lekki, Lagos".' }
+  const known = knownLagosArea(q)
+  if (known) return { box: known, provider: 'lagos_areas', label: q }
   try {
     const r = await d.fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q, format: 'json', limit: '1', countrycodes: 'ng' })}`, {
       headers: { 'user-agent': OSM_UA, accept: 'application/json' },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(8_000),
     })
     if (r.ok) {
       const [g] = (await r.json()) as { boundingbox?: string[]; display_name?: string }[]
@@ -187,7 +215,7 @@ export async function resolveAreaBox(d: Deps, area: string, opts: { fallbackOnUn
   try {
     const r = await d.fetch(`https://photon.komoot.io/api/?${new URLSearchParams({ q: `${q}, Nigeria`, limit: '1' })}`, {
       headers: { 'user-agent': OSM_UA, accept: 'application/json' },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(8_000),
     })
     if (r.ok) {
       const f = (await r.json() as { features?: { properties?: { extent?: number[] }; geometry?: { coordinates?: number[] } }[] }).features?.[0]

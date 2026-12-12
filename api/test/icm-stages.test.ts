@@ -53,3 +53,17 @@ describe('discovery as an ICM workflow', () => {
     expect((await sql<{ n: number }>(`select count(*)::int n from contacts`))[0].n).toBe(30)
   })
 })
+
+describe('area lookup', () => {
+  it('Lagos districts and their neighbourhoods resolve without asking OpenStreetMap', async () => {
+    const { resolveAreaBox, knownLagosArea } = await import('../src/discovery')
+    const net = fakeNet({ nominatimDown: true, overpassDown: true })
+    const d = makeDeps(net)
+    for (const a of ['Surulere, Lagos', 'Yaba', 'Akoka, Lagos', 'Bode Thomas', 'Lekki Phase 1']) {
+      const r = await resolveAreaBox(d, a)
+      expect('box' in r && r.provider, a).toBe('lagos_areas')
+    }
+    expect(knownLagosArea('Atlantis')).toBeNull()
+    expect(net.calls.some((x) => /nominatim|photon/.test(x.url))).toBe(false)
+  })
+})
