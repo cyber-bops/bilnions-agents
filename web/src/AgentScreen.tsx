@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bilnion, BILNIONS, agentColor, type Kind, type Mood } from './Bilnion'
+import { Bilnion, BILNIONS, type Kind, type Mood } from './Bilnion'
 import { CONFIG, MODELS, type Connector } from './config'
 import { Icon } from './icons'
 import { api, runTitle, useApi, dismissRun, driveRun, sendNote, onRunTick, onRunText, runText, refreshHome, ago, took, type AgentRow, type ThreadRow, type RunDetail, type SkillRow, type ConnectorRow } from './api'
@@ -202,62 +202,25 @@ async function copy(text: string) {
 
 // The agent's working: while it runs, the plan and the latest steps; once it
 // is done, one line you can open, like "Worked through 6 steps · 41s".
-// The plan: the goal, one segment per step, and the steps. The current step is
-// set in the agent's colour; finished steps in ink.
-function PlanCard({ plan, live, started, finished, kind }: { plan: NonNullable<RunDetail['plan']>; live: boolean; started: string; finished: string | null; kind: Kind }) {
-  const [, tick] = useState(0)
-  useEffect(() => { if (!live) return; const t = window.setInterval(() => tick((n) => n + 1), 1000); return () => window.clearInterval(t) }, [live])
-  const n = plan.steps.length
-  const doneN = plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length
-  const nowAt = plan.steps.findIndex((s) => s.status === 'doing')
-  const current = nowAt >= 0 ? nowAt : live ? plan.steps.findIndex((s) => s.status === 'todo') : -1
-  const c = agentColor(kind)
-  return (
-    <section className="plan-card" aria-label="Plan" style={{ '--a': c.base, '--a-ink': c.ink, '--a-tint': c.tint } as React.CSSProperties}>
-      <header className="plan-head">
-        <b className="plan-goal">{plan.goal}</b>
-        <span className="plan-n">{doneN}/{n} · {took(started, finished ?? new Date().toISOString())}</span>
-      </header>
-      <div className="plan-segs" role="progressbar" aria-valuemin={0} aria-valuemax={n} aria-valuenow={doneN}>
-        {plan.steps.map((s, i) => <i key={i} className={i === current ? 'doing' : s.status} />)}
-      </div>
-      <ol className="plan-steps">
-        {plan.steps.map((st, i) => {
-          const state = i === current ? 'doing' : st.status
-          return (
-            <li key={i} className={state}>
-              <span className="plan-mark" aria-hidden>{state === 'done' ? <Icon name="check" /> : state === 'skipped' ? <Icon name="x" /> : i + 1}</span>
-              <span className="plan-text">{st.text}{st.note && state === 'doing' && <em>{st.note}</em>}</span>
-            </li>
-          )
-        })}
-      </ol>
-    </section>
-  )
-}
-
 function Work({ r, live, pending }: { r: RunDetail; live: boolean; pending: number }) {
   const [open, setOpen] = useState(false)
-  const plan = r.plan
-  const doneN = plan?.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length ?? 0
   const steps = r.steps.filter((st) => !st.text.startsWith('Plan step ') && st.state !== 'dismissed')
-  const planCard = plan && <PlanCard plan={plan} live={live} started={r.started_at} finished={r.finished_at} kind={r.kind} />
   const list = (items: typeof steps) => (
     <ol className="steps">
       {items.map((st, i) => <li key={i} className={st.state}><Icon name={st.icon} />{st.text}{st.state === 'waiting' && pending > 0 && <em>Waiting for you</em>}</li>)}
       {live && <li className="running"><Icon name="dot" /><span className="thinking">Working</span></li>}
     </ol>
   )
-  if (live) return <>{planCard}{list(steps.slice(-3))}</>
-  if (!steps.length && !plan) return null
+  if (live) return list(steps.slice(-3))
+  if (!steps.length) return null
   return (
     <div className={`work${open ? ' open' : ''}`}>
       <button className="work-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
         <Icon name="check" />
-        <span>Worked through {steps.length} {steps.length === 1 ? 'step' : 'steps'}{plan ? ` · plan ${doneN}/${plan.steps.length}` : ''}{r.finished_at ? ` · ${took(r.started_at, r.finished_at)}` : ''}</span>
+        <span>Worked through {steps.length} {steps.length === 1 ? 'step' : 'steps'}{r.finished_at ? ` · ${took(r.started_at, r.finished_at)}` : ''}</span>
         <Icon name="caret" className={`caret${open ? '' : ' shut'}`} />
       </button>
-      {open && <div className="work-body">{planCard}{list(steps)}</div>}
+      {open && <div className="work-body">{list(steps)}</div>}
     </div>
   )
 }
