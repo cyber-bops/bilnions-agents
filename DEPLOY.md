@@ -141,7 +141,7 @@ Deploy order, migrations, what to watch, recovery and rollback are in
 
 ## Schedules
 
-The Worker's cron runs every 2 minutes (Lagos time is UTC+1):
+The Worker's cron runs every 30 minutes, on the hour and half hour (Lagos time is UTC+1). It was every 2 minutes, which kept Neon awake around the clock:
 - each agent runs at its own time, if it has a standing task;
 - the daily briefing runs on weekdays at 07:30;
 - the weekly report runs on Mondays at 08:00.
