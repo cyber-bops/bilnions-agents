@@ -8,12 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 routes = [{ pattern = "agents.usezome.com/api/*", zone_name = "usezome.com" }]
 
 [triggers]
-# Every 30 minutes, on the hour and half hour, where every schedule option
-# lands. Each wake touches the database, and Neon only sleeps after 5 idle
-# minutes: a 2-minute cron kept it awake around the clock and used up the free
-# plan's monthly compute by mid-month. Runs and searches a person is watching
-# advance from the dashboard, not from this cron.
-crons = ["*/30 * * * *"]
+crons = ["*/2 * * * *"]
 
 [vars]
 RUN_MAX_WALL_SECONDS = "14400"

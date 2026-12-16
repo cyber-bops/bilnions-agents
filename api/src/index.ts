@@ -7,7 +7,7 @@ import { runDueBriefings } from './briefing'
 import { resumeDiscoveryJobs } from './discovery'
 import { receive, threadId } from './inbound'
 
-// The Worker: the dashboard API on /api, a cron every 30 minutes for
+// The Worker: the dashboard API on /api, a cron every 2 minutes for
 // schedules and briefings, and an email handler for replies.
 
 export function deps(env: Env): Deps {
